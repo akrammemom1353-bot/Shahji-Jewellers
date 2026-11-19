@@ -1,0 +1,83 @@
+[22-Nov-2025 08:16:56 Europe/Berlin] save_order.php - orders INSERT failed: Unknown column 'customer_email' in 'field list'
+[22-Nov-2025 08:16:56 Europe/Berlin] SQL: INSERT INTO orders (customer_name, customer_email, customer_phone, customer_address, payment_method, price, status) VALUES ('akram', 'akrammemon@gmail.com', '01212121212', 'ddddd', 'UPI', '100000', 'Pending')
+[22-Nov-2025 08:16:56 Europe/Berlin] POST: Array
+(
+    [name] => akram
+    [email] => akrammemon@gmail.com
+    [phone] => 01212121212
+    [address] => ddddd
+    [payment] => UPI
+)
+
+[22-Nov-2025 08:16:56 Europe/Berlin] CART: Array
+(
+    [6] => Array
+        (
+            [id] => 6
+            [name] => Gold Ring
+            [price] => 50000
+            [image] => 1763650896_1763216883_1763129694_1762530118_diamond solitaire ring.png
+            [qty] => 1
+        )
+
+    [5] => Array
+        (
+            [id] => 5
+            [name] => Gold chain
+            [price] => 50000
+            [image] => 1763650847_1763269557_b1.jpg
+            [qty] => 1
+        )
+
+)
+
+[22-Nov-2025 08:20:33 Europe/Berlin] save_order.php - orders INSERT failed: Unknown column 'customer_email' in 'field list'
+[22-Nov-2025 08:20:33 Europe/Berlin] SQL: INSERT INTO orders (customer_name, customer_email, customer_phone, customer_address, payment_method, price, status) VALUES ('akram', 'akrammemon@gmail.com', '01212121212', 'vatva', 'UPI', '100000', 'Pending')
+[22-Nov-2025 08:20:33 Europe/Berlin] POST: Array
+(
+    [name] => akram
+    [email] => akrammemon@gmail.com
+    [phone] => 01212121212
+    [address] => vatva 
+    [payment] => UPI
+)
+
+[22-Nov-2025 08:20:33 Europe/Berlin] CART: Array
+(
+    [6] => Array
+        (
+            [id] => 6
+            [name] => Gold Ring
+            [price] => 50000
+            [image] => 1763650896_1763216883_1763129694_1762530118_diamond solitaire ring.png
+            [qty] => 1
+        )
+
+    [5] => Array
+        (
+            [id] => 5
+            [name] => Gold chain
+            [price] => 50000
+            [image] => 1763650847_1763269557_b1.jpg
+            [qty] => 1
+        )
+
+)
+
+[22-Nov-2025 08:23:19 Europe/Berlin] save_order.php: transaction failed, see debug log C:\xampp\htdocs\php\User/save_order_debug.log
+[22-Nov-2025 08:25:58 Europe/Berlin] save_order.php: transaction failed, see debug log C:\xampp\htdocs\php\User/save_order_debug.log
+[22-Nov-2025 08:30:03 Europe/Berlin] PHP Fatal error:  Uncaught ArgumentCountError: The number of elements in the type definition string must match the number of bind variables in C:\xampp\htdocs\php\User\save_order.php:109
+Stack trace:
+#0 C:\xampp\htdocs\php\User\save_order.php(109): mysqli_stmt->bind_param('ssssd', 'akram', 'akrammemon@gmai...', '01212121212', 'vatva ahmedabad', 'Netbanking', 100000)
+#1 {main}
+  thrown in C:\xampp\htdocs\php\User\save_order.php on line 109
+[22-Nov-2025 08:30:16 Europe/Berlin] PHP Fatal error:  Uncaught ArgumentCountError: The number of elements in the type definition string must match the number of bind variables in C:\xampp\htdocs\php\User\save_order.php:109
+Stack trace:
+#0 C:\xampp\htdocs\php\User\save_order.php(109): mysqli_stmt->bind_param('ssssd', 'akram', 'akrammemon@gmai...', '01212121212', 'vatva ahmedabad', 'Netbanking', 100000)
+#1 {main}
+  thrown in C:\xampp\htdocs\php\User\save_order.php on line 109
+[22-Nov-2025 08:33:27 Europe/Berlin] PHP Fatal error:  Uncaught ArgumentCountError: The number of elements in the type definition string must match the number of bind variables in C:\xampp\htdocs\php\User\save_order.php:88
+Stack trace:
+#0 C:\xampp\htdocs\php\User\save_order.php(88): mysqli_stmt->bind_param('ssssd', 'akram', 'akrammemon@gmai...', '01212121212', 'vatva ahmedabad', 'Netbanking', 100000)
+#1 {main}
+  thrown in C:\xampp\htdocs\php\User\save_order.php on line 88

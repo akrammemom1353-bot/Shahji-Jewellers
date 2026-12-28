@@ -1,6 +1,6 @@
 # Shahji Jewellers — Full-Stack PHP & MySQL E-Commerce Application
 
-Upgraded from the original Shahji Jewellers PHP website while strictly preserving its existing visual identity, typography (`Playfair Display` + `Jost` on storefront; `Playfair Display` + `Inter` on Admin), warm gold/ink color palette, navigation, and layout.
+Shahji Jewellers is a PHP and MySQL e-commerce website for jewellery, with a customer storefront and secure admin panel. Customers can browse products and categories, manage profiles and addresses, use a cart and wishlist, apply coupons, and place orders. Admins can manage products, categories, customers, orders, appointments, and enquiries, including updating order status. The project includes Razorpay payment integration, SMTP email configuration, CSRF protection, password hashing, and XAMPP setup instructions.
 
 ## Key Features
 

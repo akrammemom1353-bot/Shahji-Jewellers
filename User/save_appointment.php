@@ -1,47 +1,63 @@
 <?php
-include 'db_connect.php';
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
 
-// Get form data
-$name = $_POST['name'] ?? '';
-$email = $_POST['email'] ?? '';
-$phone = $_POST['phone'] ?? '';
-$date = $_POST['date'] ?? '';
-$time = $_POST['time'] ?? '';
-$service = $_POST['service'] ?? '';
+$isJson = is_ajax() || (($_POST['format'] ?? '') === 'json');
 
-// Validation check
-if (empty($name) || empty($email) || empty($phone) || empty($date) || empty($time) || empty($service)) {
-    echo "Please fill all fields.";
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    if ($isJson) json_response(['ok' => false, 'error' => 'Invalid request method.'], 405);
+    die('Invalid request method.');
+}
+
+if (!verify_csrf()) {
+    if ($isJson) json_response(['ok' => false, 'error' => 'Security token expired. Please refresh and try again.'], 419);
+    die('Invalid security token.');
+}
+
+$name    = trim((string)($_POST['name'] ?? ''));
+$email   = trim((string)($_POST['email'] ?? ''));
+$phone   = trim((string)($_POST['phone'] ?? ''));
+$date    = trim((string)($_POST['date'] ?? ''));
+$time    = trim((string)($_POST['time'] ?? ''));
+$service = trim((string)($_POST['service'] ?? ''));
+
+$allowedServices = [
+    'Gold Jewellery Consultation',
+    'Diamond Custom Design',
+    'Bridal Jewellery Styling',
+    'Silver Ornament Inquiry',
+];
+
+if ($name === '' || $email === '' || $phone === '' || $date === '' || $time === '' || $service === '') {
+    $err = 'Please fill in all fields.';
+} elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    $err = 'Please enter a valid email address.';
+} elseif (!preg_match('/^[0-9+\-\s]{7,20}$/', $phone)) {
+    $err = 'Please enter a valid phone number.';
+} elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || $date < date('Y-m-d')) {
+    $err = 'Please select a valid future date.';
+} elseif (!in_array($service, $allowedServices, true)) {
+    $err = 'Please choose a valid service.';
+} else {
+    $err = '';
+}
+
+if ($err !== '') {
+    if ($isJson) json_response(['ok' => false, 'error' => $err], 422);
+    echo $err;
     exit;
 }
-// Ensure appointments table exists (safe to run repeatedly)
-$create = "CREATE TABLE IF NOT EXISTS appointments (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255),
-    email VARCHAR(255),
-    phone VARCHAR(50),
-    date DATE,
-    time TIME,
-    service VARCHAR(255),
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-$conn->query($create);
 
-// Use escaped values to avoid SQL errors
-$n = $conn->real_escape_string($name);
-$e = $conn->real_escape_string($email);
-$ph = $conn->real_escape_string($phone);
-$d = $conn->real_escape_string($date);
-$t = $conn->real_escape_string($time);
-$s = $conn->real_escape_string($service);
+$conn = get_db();
+$stmt = $conn->prepare("INSERT INTO appointments (name, email, phone, date, time, service, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')");
+$stmt->bind_param('ssssss', $name, $email, $phone, $date, $time, $service);
+$ok = $stmt->execute();
+$stmt->close();
 
-$sql = "INSERT INTO appointments (name, email, phone, date, time, service) VALUES ('{$n}','{$e}','{$ph}','{$d}','{$t}','{$s}')";
-
-if ($conn->query($sql) === TRUE) {
-    echo "success";
+if ($ok) {
+    if ($isJson) json_response(['ok' => true, 'message' => 'Your appointment has been booked successfully. We look forward to seeing you!']);
+    echo 'success';
 } else {
-    echo "Database Error: " . $conn->error;
+    if ($isJson) json_response(['ok' => false, 'error' => 'Database error. Please try again.'], 500);
+    echo 'error';
 }
-
-$conn->close();
-?>

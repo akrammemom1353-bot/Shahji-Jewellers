@@ -1,473 +1,301 @@
 <?php
-session_start();
-include("db_connect.php");
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/cart_service.php';
 
-// Search functionality
-$search = "";
-$stmt = null;
+$conn = get_db();
+$wishIds = user_wishlist_product_ids();
 
-if (isset($_GET['search'])) {
-    $search = trim($_GET['search']);
-  // Use an escaped query instead of get_result() on prepared statements
-  // to remain compatible with installations that don't have mysqlnd.
-  $search_pattern = "%" . $search . "%";
-  $escaped = $conn->real_escape_string($search_pattern);
-  $sql = "SELECT * FROM products WHERE name LIKE '" . $escaped . "' OR category LIKE '" . $escaped . "' ORDER BY id DESC";
-  $result = $conn->query($sql);
-
-  if ($result === false) {
-    die('Query failed: ' . htmlspecialchars($conn->error));
-  }
-} else {
-    $sql = "SELECT * FROM products ORDER BY id DESC";
-    $result = $conn->query($sql);
-
-    if ($result === false) {
-        die('Query failed: ' . htmlspecialchars($conn->error));
+// Load categories for filter
+$categories = [];
+$cRes = $conn->query("SELECT id, name, slug FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, name ASC");
+if ($cRes) {
+    while ($row = $cRes->fetch_assoc()) {
+        $categories[] = $row;
     }
 }
-?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Shahji Jewellers - Collection</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.0.0/css/all.min.css">
 
+// Filters
+$search   = trim((string)($_GET['search'] ?? ''));
+$catSlug  = trim((string)($_GET['category'] ?? ''));
+$minPrice = ($_GET['min_price'] ?? '') !== '' ? max(0, (float)$_GET['min_price']) : null;
+$maxPrice = ($_GET['max_price'] ?? '') !== '' ? max(0, (float)$_GET['max_price']) : null;
+$inStock  = !empty($_GET['in_stock']);
+$sort     = (string)($_GET['sort'] ?? 'newest');
+$page     = max(1, (int)($_GET['page'] ?? 1));
+$perPage  = 9;
+
+$where = ['p.is_active = 1'];
+$types = '';
+$params = [];
+
+if ($search !== '') {
+    $like = '%' . $search . '%';
+    $where[] = '(p.name LIKE ? OR p.category LIKE ? OR p.sku LIKE ? OR p.material LIKE ?)';
+    $types .= 'ssss';
+    array_push($params, $like, $like, $like, $like);
+}
+if ($catSlug !== '' && $catSlug !== 'all') {
+    $where[] = '(c.slug = ? OR LOWER(p.category) = LOWER(?))';
+    $types .= 'ss';
+    array_push($params, $catSlug, $catSlug);
+}
+if ($minPrice !== null) {
+    $where[] = 'p.price >= ?';
+    $types .= 'd';
+    $params[] = $minPrice;
+}
+if ($maxPrice !== null) {
+    $where[] = 'p.price <= ?';
+    $types .= 'd';
+    $params[] = $maxPrice;
+}
+if ($inStock) {
+    $where[] = 'COALESCE(i.stock_quantity, 0) > 0';
+}
+
+$whereSql = implode(' AND ', $where);
+
+$orderBy = 'p.id DESC';
+switch ($sort) {
+    case 'price_asc':  $orderBy = 'p.price ASC, p.id DESC'; break;
+    case 'price_desc': $orderBy = 'p.price DESC, p.id DESC'; break;
+    case 'featured':   $orderBy = 'p.is_featured DESC, p.id DESC'; break;
+    case 'name_asc':   $orderBy = 'p.name ASC'; break;
+    default:           $orderBy = 'p.id DESC'; break;
+}
+
+// Count total matching products
+$countSql = "
+    SELECT COUNT(*) AS cnt
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    LEFT JOIN inventory i ON i.product_id = p.id
+    WHERE {$whereSql}
+";
+$cStmt = $conn->prepare($countSql);
+if ($types !== '') {
+    $cStmt->bind_param($types, ...$params);
+}
+$cStmt->execute();
+$totalItems = (int)($cStmt->get_result()->fetch_assoc()['cnt'] ?? 0);
+$cStmt->close();
+
+$meta = paginate_meta($totalItems, $page, $perPage);
+
+// Fetch page rows
+$dataSql = "
+    SELECT p.*, c.slug AS category_slug, COALESCE(i.stock_quantity, 0) AS stock_quantity
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    LEFT JOIN inventory i ON i.product_id = p.id
+    WHERE {$whereSql}
+    ORDER BY {$orderBy}
+    LIMIT ? OFFSET ?
+";
+$dTypes = $types . 'ii';
+$dParams = array_merge($params, [$meta['per_page'], $meta['offset']]);
+$dStmt = $conn->prepare($dataSql);
+$dStmt->bind_param($dTypes, ...$dParams);
+$dStmt->execute();
+$res = $dStmt->get_result();
+$products = [];
+while ($row = $res->fetch_assoc()) {
+    $products[] = $row;
+}
+$dStmt->close();
+
+function build_page_url(int $p): string
+{
+    $qs = $_GET;
+    $qs['page'] = $p;
+    return 'collection.php?' . http_build_query($qs);
+}
+
+$pageTitle = 'Shahji Jewellers - Collection';
+$activeNav = 'collection';
+$extraHead = <<<'CSS'
 <style>
-:root {
-  --gold: #e8c05a;
-  --gold-deep: #b98a1e;
-  --gold-soft: rgba(232,192,90,0.16);
-  --ink: #0d0a07;
-  --ink-2: #16110b;
-  --text: #f6efe0;
-  --muted: #b4a98f;
-  --paper: #faf6ec;
-  --paper-text: #2a2217;
-}
-
-* { margin:0; padding:0; box-sizing:border-box; }
-html { scroll-behavior:smooth; }
-body {
-  font-family:'Jost', sans-serif;
-  background:var(--paper);
-  color:var(--paper-text);
-  line-height:1.6;
-}
-a { text-decoration:none; color:inherit; }
-button { cursor:pointer; font-family:inherit; }
-h1, h2, h3 { font-family:'Playfair Display', serif; }
-:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
-
-/* ================= HEADER ================= */
-header {
-  position:sticky; top:0; z-index:1000;
-  background:rgba(13,10,7,0.88);
-  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
-  border-bottom:1px solid rgba(232,192,90,0.22);
-}
-.navbar {
-  max-width:1280px; margin:0 auto; padding:14px 24px;
-  display:flex; align-items:center; justify-content:space-between; gap:16px;
-}
-.nav-logo {
-  display:flex; align-items:center; gap:12px;
-  font-family:'Playfair Display', serif; font-weight:700; font-size:1.5rem; color:var(--gold);
-}
-.nav-logo i {
-  width:40px; height:40px; display:grid; place-items:center;
-  border:1px solid var(--gold); border-radius:50%; font-size:0.95rem;
-}
-
-.option { display:flex; align-items:center; gap:6px; }
-.option a {
-  padding:9px 14px; border-radius:10px;
-  color:var(--text); font-weight:500; font-size:0.97rem;
-  transition:color .25s, background .25s;
-}
-.option a:hover { color:var(--gold); background:var(--gold-soft); }
-.option a.active { color:var(--gold); background:var(--gold-soft); }
-.option a.logout { margin-left:6px; border:1px solid rgba(232,192,90,0.45); color:var(--gold); }
-.option a.logout:hover { background:var(--gold); color:#1a1206; }
-
-.option a#navCart {
-  margin-left:6px;
-  color:#1a1206; font-weight:600;
-  background:linear-gradient(135deg, #f6dc8a, var(--gold) 50%, var(--gold-deep));
-  transition:transform .2s, box-shadow .2s;
-}
-.option a#navCart:hover { transform:translateY(-2px); box-shadow:0 8px 20px rgba(185,138,30,0.4); color:#1a1206; }
-#cartCount {
-  margin-left:6px; min-width:22px; height:22px; padding:0 6px;
-  display:inline-flex; align-items:center; justify-content:center;
-  background:var(--ink); color:var(--gold);
-  border-radius:999px; font-size:0.78rem; font-weight:600;
-}
-
-.menu-btn {
-  display:none; background:none; border:1px solid rgba(232,192,90,0.45);
-  color:var(--gold); width:42px; height:42px; border-radius:10px; font-size:1.05rem;
-}
-
-/* ================= HERO ================= */
-.hero {
-  position:relative; overflow:hidden; isolation:isolate;
-  color:var(--text); text-align:center;
-  padding:84px 24px 90px;
-  background:
-    radial-gradient(800px 480px at 50% 0%, rgba(232,192,90,0.28), transparent 62%),
-    linear-gradient(rgba(13,10,7,0.80), rgba(13,10,7,0.90)),
-    url('/php/uploads/b3.jpg') center/cover no-repeat,
-    #0d0a07;
-}
-.hero::before {
-  content:""; position:absolute; inset:0; z-index:-1;
-  background:
-    repeating-linear-gradient(45deg, rgba(232,192,90,0.05) 0 1px, transparent 1px 46px),
-    repeating-linear-gradient(-45deg, rgba(232,192,90,0.05) 0 1px, transparent 1px 46px);
-  mask-image:radial-gradient(ellipse at 50% 40%, #000 0%, transparent 75%);
-  -webkit-mask-image:radial-gradient(ellipse at 50% 40%, #000 0%, transparent 75%);
-}
-.hero h2 {
-  font-size:clamp(2.2rem, 4.6vw, 3.8rem); font-weight:700; line-height:1.1; letter-spacing:-0.01em;
-  background:linear-gradient(120deg, #fff1c9 0%, var(--gold) 45%, var(--gold-deep) 100%);
-  -webkit-background-clip:text; background-clip:text; color:transparent;
-}
-.hero p { margin:16px auto 0; max-width:560px; font-size:1.1rem; color:var(--muted); }
-
-/* ================= SEARCH ================= */
-.search-section { max-width:680px; margin:-30px auto 0; padding:0 20px; position:relative; z-index:2; }
-.search-form {
-  display:flex; align-items:center; gap:8px;
-  padding:8px 8px 8px 22px;
-  background:#fff; border:1px solid #eadfc4; border-radius:18px;
-  box-shadow:0 18px 40px rgba(80,58,10,0.16);
-  transition:border-color .25s, box-shadow .25s;
-}
-.search-form:focus-within { border-color:var(--gold); box-shadow:0 18px 40px rgba(80,58,10,0.16), 0 0 0 4px var(--gold-soft); }
-.search-form i { color:var(--gold-deep); }
-.search-form input {
-  flex:1; min-width:0; border:none; outline:none; background:transparent;
-  font:400 1rem 'Jost', sans-serif; color:var(--paper-text); padding:12px 4px;
-}
-.search-form input::placeholder { color:#9c917b; }
-.search-form button {
-  padding:12px 26px; border:none; border-radius:12px;
-  background:var(--ink); color:var(--gold); font-weight:500; font-size:0.97rem;
-  transition:background .25s, color .25s;
-}
-.search-form button:hover { background:var(--gold); color:#1a1206; }
-
-/* ================= COLLECTION ================= */
-.collection-section { max-width:1280px; margin:0 auto; padding:64px 24px 90px; }
-.section-head { text-align:center; margin-bottom:44px; }
-.section-head h2 { font-size:clamp(1.8rem, 3.2vw, 2.5rem); color:var(--ink); }
-.section-head .bar {
-  display:block; width:90px; height:3px; margin:16px auto 0; border-radius:2px;
-  background:linear-gradient(90deg, transparent, var(--gold-deep), transparent);
-}
-.section-head .count { margin-top:12px; color:#6d604a; font-size:1rem; }
-.section-head .count a { color:var(--gold-deep); font-weight:500; border-bottom:1px solid var(--gold-deep); }
-
-.collection-grid {
-  display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:28px;
-}
-.jewellery-card {
-  display:flex; flex-direction:column;
-  background:#fff; border:1px solid #eadfc4; border-radius:20px; overflow:hidden;
-  box-shadow:0 6px 20px rgba(80,58,10,0.08);
-  transition:transform .3s, box-shadow .3s, border-color .3s;
-}
-.jewellery-card:hover { transform:translateY(-8px); box-shadow:0 22px 44px rgba(80,58,10,0.18); border-color:var(--gold); }
-.jewellery-img { height:240px; overflow:hidden; background:#f1e9d4; }
-.jewellery-img img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .6s ease; }
-.jewellery-card:hover .jewellery-img img { transform:scale(1.06); }
-
-.card-body { padding:20px 20px 22px; display:flex; flex-direction:column; flex:1; text-align:center; }
-.cat { font-size:0.85rem; color:#8a7c60; margin-bottom:4px; }
-.jewellery-card h3 { font-size:1.15rem; font-weight:600; color:var(--ink); }
-.jewellery-card .price { margin-top:6px; font-size:1.35rem; font-weight:600; color:var(--gold-deep); }
-
-.actions { margin-top:auto; padding-top:18px; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-.btn {
-  display:flex; align-items:center; justify-content:center; gap:8px;
-  padding:12px 10px; border-radius:12px; font-weight:500; font-size:0.93rem;
-  border:1px solid transparent; transition:background .25s, color .25s, border-color .25s, transform .2s;
-}
-.btn:hover { transform:translateY(-2px); }
-.btn.buy-now {
-  background:linear-gradient(135deg, #f6dc8a, var(--gold) 50%, var(--gold-deep));
-  color:#1a1206; font-weight:600;
-}
-.btn.add-cart { background:var(--ink); color:var(--gold); border-color:var(--ink); }
-.btn.add-cart:hover { background:transparent; color:var(--ink); border-color:var(--ink); }
-
-.empty {
-  grid-column:1 / -1; text-align:center; padding:60px 20px;
-  background:#fff; border:1px dashed #d9c995; border-radius:20px;
-}
-.empty i { font-size:2.2rem; color:var(--gold-deep); }
-.empty h3 { margin-top:14px; font-size:1.4rem; color:var(--ink); }
-.empty p { margin-top:6px; color:#6d604a; }
-
-/* toast */
-.toast {
-  position:fixed; left:50%; bottom:28px; z-index:2000;
-  transform:translate(-50%, 30px); opacity:0; pointer-events:none;
-  display:flex; align-items:center; gap:10px;
-  padding:14px 22px; border-radius:14px;
-  background:var(--ink); color:var(--text);
-  border:1px solid rgba(232,192,90,0.5);
-  box-shadow:0 18px 40px rgba(0,0,0,0.35);
-  transition:opacity .3s, transform .3s;
-}
-.toast i { color:var(--gold); }
-.toast.show { opacity:1; transform:translate(-50%, 0); }
-
-/* ================= FOOTER ================= */
-footer { background:var(--ink); color:var(--text); border-top:1px solid rgba(232,192,90,0.25); }
-.foot-panel3 {
-  padding:34px 20px 8px; text-align:center;
-  font-family:'Playfair Display', serif; font-size:1.6rem; font-weight:700; color:var(--gold);
-}
-.footpanel2 {
-  max-width:1100px; margin:0 auto; padding:30px 24px 50px;
-  display:grid; grid-template-columns:repeat(3, 1fr); gap:34px;
-}
-.footpanel2 ul { list-style:none; }
-.footpanel2 ul p {
-  font-family:'Playfair Display', serif; font-size:1.15rem; font-weight:600;
-  color:var(--gold); margin-bottom:16px;
-}
-.footpanel2 ul a { display:block; color:var(--muted); margin-bottom:10px; transition:color .2s, transform .2s; }
-.footpanel2 ul a:hover { color:var(--gold); transform:translateX(4px); }
-.footpanel2 ul a i { width:20px; }
-
-/* ================= RESPONSIVE ================= */
-@media (max-width: 900px) {
-  .menu-btn { display:grid; place-items:center; }
-  .option {
-    position:absolute; top:100%; left:0; right:0;
-    flex-direction:column; align-items:stretch; gap:4px;
-    padding:14px 20px 20px;
-    background:rgba(13,10,7,0.97);
-    border-bottom:1px solid rgba(232,192,90,0.22);
-    display:none;
+  .filter-bar {
+    max-width:1280px; margin:-28px auto 0; padding:0 24px; position:relative; z-index:10;
   }
-  .option.open { display:flex; }
-  .option a, .option a#navCart { text-align:center; margin-left:0; }
-  .footpanel2 { grid-template-columns:1fr; text-align:center; }
-  .footpanel2 ul a:hover { transform:none; }
-}
-@media (max-width: 520px) {
-  .collection-grid { grid-template-columns:1fr; }
-  .search-form button { padding:12px 18px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior:auto; }
-  * { transition-duration:0.01ms !important; }
-}
+  .filter-card {
+    background:#fff; border:1px solid var(--border); border-radius:20px;
+    padding:18px 20px; box-shadow:0 16px 36px rgba(80,58,10,0.14);
+  }
+  .filter-grid {
+    display:grid; grid-template-columns:1.6fr 1fr 0.7fr 0.7fr 1fr auto; gap:10px; align-items:end;
+  }
+  .filter-grid label { display:block; font-size:0.78rem; text-transform:uppercase; letter-spacing:0.06em; color:#8a7c60; margin-bottom:4px; }
+  .filter-chips {
+    display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px; padding-top:14px; border-top:1px solid #f1e8cf;
+  }
+  .chip {
+    padding:6px 14px; border-radius:999px; font-size:0.86rem; font-weight:500;
+    border:1px solid var(--border); background:#fdfaf2; color:#5a4d36; transition:all .2s;
+  }
+  .chip:hover { border-color:var(--gold); color:var(--ink); }
+  .chip.active { background:var(--ink); color:var(--gold); border-color:var(--ink); }
+  .results-meta {
+    display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+    margin-bottom:24px; color:#6d604a; font-size:0.95rem;
+  }
+  @media (max-width: 1020px) {
+    .filter-grid { grid-template-columns:1fr 1fr; }
+  }
+  @media (max-width: 560px) {
+    .filter-grid { grid-template-columns:1fr; }
+  }
 </style>
-</head>
+CSS;
 
-<body>
+require_once __DIR__ . '/../includes/header.php';
+?>
 
-<!-- Header -->
-<header>
-  <div class="navbar">
-    <div class="nav-logo"><i class="fa-solid fa-gem"></i> Shahji</div>
-
-    <button class="menu-btn" id="menuBtn" aria-label="Open menu" aria-expanded="false">
-      <i class="fa-solid fa-bars"></i>
-    </button>
-
-    <nav class="option" id="navLinks">
-      <a href="index.php">Home</a>
-      <a href="collection.php" class="active">Collection</a>
-      <a href="about.php">About</a>
-      <a href="contact.php">Contact</a>
-      <a href="Appoinment.php">Appointment</a>
-      <a href="Login_singup.php" class="logout">Logout</a>
-      <a id="navCart" href="c.php">
-        <i class="fa-solid fa-cart-shopping"></i> Cart
-        <span id="cartCount"><?php
-            $cart_count = 0;
-            if (isset($_SESSION['cart']) && is_array($_SESSION['cart'])) {
-                foreach ($_SESSION['cart'] as $ci) {
-                    $cart_count += isset($ci['qty']) ? (int)$ci['qty'] : 0;
-                }
-            }
-            echo $cart_count;
-        ?></span>
-      </a>
-    </nav>
-  </div>
-</header>
-
-<!-- Hero -->
-<section class="hero">
-  <h2>Our Exclusive Collection</h2>
-  <p>Experience timeless craftsmanship with our elegant jewellery pieces.</p>
+<section class="page-head" style="padding-bottom:78px;">
+  <h1>Our Exclusive Collection</h1>
+  <p>Experience timeless craftsmanship — search, filter by category or price, and discover pieces made for every occasion.</p>
 </section>
 
-<!-- Search -->
-<section class="search-section">
-  <form method="GET" class="search-form" role="search">
-    <i class="fa-solid fa-magnifying-glass"></i>
-    <input type="text" name="search" placeholder="Search by name or category" value="<?php echo htmlspecialchars($search); ?>" aria-label="Search jewellery">
-    <button type="submit">Search</button>
+<!-- Filter Bar -->
+<section class="filter-bar">
+  <form method="GET" action="collection.php" class="filter-card">
+    <div class="filter-grid">
+      <div>
+        <label for="fSearch">Search</label>
+        <input id="fSearch" type="text" name="search" class="form-control" placeholder="Ring, necklace, diamond..." value="<?php echo e($search); ?>">
+      </div>
+      <div>
+        <label for="fCat">Category</label>
+        <select id="fCat" name="category" class="form-control">
+          <option value="">All Categories</option>
+          <?php foreach ($categories as $c): ?>
+            <option value="<?php echo e($c['slug']); ?>" <?php echo strtolower($catSlug) === strtolower($c['slug']) ? 'selected' : ''; ?>><?php echo e($c['name']); ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div>
+        <label for="fMin">Min ₹</label>
+        <input id="fMin" type="number" name="min_price" min="0" step="100" class="form-control" placeholder="0" value="<?php echo $minPrice !== null ? e($minPrice) : ''; ?>">
+      </div>
+      <div>
+        <label for="fMax">Max ₹</label>
+        <input id="fMax" type="number" name="max_price" min="0" step="100" class="form-control" placeholder="Any" value="<?php echo $maxPrice !== null ? e($maxPrice) : ''; ?>">
+      </div>
+      <div>
+        <label for="fSort">Sort By</label>
+        <select id="fSort" name="sort" class="form-control">
+          <option value="newest" <?php echo $sort === 'newest' ? 'selected' : ''; ?>>Newest First</option>
+          <option value="featured" <?php echo $sort === 'featured' ? 'selected' : ''; ?>>Featured</option>
+          <option value="price_asc" <?php echo $sort === 'price_asc' ? 'selected' : ''; ?>>Price: Low to High</option>
+          <option value="price_desc" <?php echo $sort === 'price_desc' ? 'selected' : ''; ?>>Price: High to Low</option>
+          <option value="name_asc" <?php echo $sort === 'name_asc' ? 'selected' : ''; ?>>Name: A to Z</option>
+        </select>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="submit" class="btn btn-dark"><i class="fa-solid fa-sliders"></i> Apply</button>
+      </div>
+    </div>
+
+    <div class="filter-chips">
+      <a href="collection.php" class="chip <?php echo $catSlug === '' ? 'active' : ''; ?>">All</a>
+      <?php foreach ($categories as $c): ?>
+        <a href="collection.php?<?php echo e(http_build_query(array_merge($_GET, ['category' => $c['slug'], 'page' => 1]))); ?>"
+           class="chip <?php echo strtolower($catSlug) === strtolower($c['slug']) ? 'active' : ''; ?>"><?php echo e($c['name']); ?></a>
+      <?php endforeach; ?>
+      <label style="margin-left:auto; display:inline-flex; align-items:center; gap:6px; font-size:0.88rem; cursor:pointer; color:#5a4d36;">
+        <input type="checkbox" name="in_stock" value="1" <?php echo $inStock ? 'checked' : ''; ?> onchange="this.form.submit()"> In stock only
+      </label>
+    </div>
   </form>
 </section>
 
-<!-- Collection Section -->
-<section class="collection-section">
-  <div class="section-head">
-    <h2><?php echo ($search !== "") ? 'Search results' : 'Latest & Featured Jewellery'; ?></h2>
-    <span class="bar"></span>
-    <?php if ($search !== ""): ?>
-      <p class="count">
-        <?php echo (int)$result->num_rows; ?> result(s) for "<?php echo htmlspecialchars($search); ?>"
-        &middot; <a href="collection.php">Show all</a>
-      </p>
+<!-- Collection Grid -->
+<section class="container-lg">
+  <div class="results-meta">
+    <span>Showing <strong><?php echo count($products); ?></strong> of <strong><?php echo $totalItems; ?></strong> jewellery piece(s)</span>
+    <?php if ($search !== '' || $catSlug !== '' || $minPrice !== null || $maxPrice !== null || $inStock): ?>
+      <a href="collection.php" style="color:var(--gold-deep); font-weight:600;"><i class="fa-solid fa-rotate-left"></i> Clear all filters</a>
     <?php endif; ?>
   </div>
 
-  <div class="collection-grid">
-
-  <?php if ($result->num_rows === 0): ?>
-    <div class="empty">
-      <i class="fa-regular fa-gem"></i>
-      <h3>No jewellery found</h3>
-      <p>Try a different name or category, or <a href="collection.php" style="color:var(--gold-deep);font-weight:500;">view the full collection</a>.</p>
-    </div>
-  <?php endif; ?>
-
-  <?php while($row = $result->fetch_assoc()): ?>
-    <div class="jewellery-card">
-
-      <?php
-      $imgFile = $row['image'];
-      $path1 = __DIR__ . '/../uploads/' . $imgFile; // project-level uploads
-      $path2 = __DIR__ . '/' . $imgFile; // image path as stored relative to this file
-      $path3 = __DIR__ . '/../' . $imgFile; //if DB stored 'uploads/filename' or similar
-
-      if (file_exists($path1)) {
-        $imgUrl = '../uploads/' . rawurlencode($imgFile);
-      } elseif (file_exists($path2)) {
-        $imgUrl = $imgFile;
-      } elseif (file_exists($path3)) {
-        // if DB already contains 'uploads/filename', prefix with ../ to reach project uploads
-        $imgUrl = '../' . ltrim($imgFile, '/');
-      } else {
-        // fallback: still try project uploads path (may show broken image if missing)
-        $imgUrl = '../uploads/' . rawurlencode($imgFile);
-      }
+  <div class="product-grid">
+    <?php if (empty($products)): ?>
+      <div class="empty-state">
+        <i class="fa-regular fa-gem"></i>
+        <h3>No jewellery found</h3>
+        <p>Try adjusting your search keywords, category, or price range.</p>
+        <a href="collection.php" class="btn btn-dark">View Full Collection</a>
+      </div>
+    <?php else: ?>
+      <?php foreach ($products as $p):
+        $pid = (int)$p['id'];
+        $stock = (int)$p['stock_quantity'];
+        $inWish = in_array($pid, $wishIds, true);
+        $hasDiscount = !empty($p['compare_price']) && (float)$p['compare_price'] > (float)$p['price'];
       ?>
+        <article class="jewellery-card">
+          <div class="card-badges">
+            <?php if ((int)$p['is_featured'] === 1): ?><span class="tag-badge">Featured</span><?php endif; ?>
+            <?php if ($hasDiscount): ?>
+              <span class="tag-badge sale">-<?php echo (int)round((1 - ((float)$p['price'] / (float)$p['compare_price'])) * 100); ?>%</span>
+            <?php endif; ?>
+            <?php if ($stock <= 0): ?><span class="tag-badge out">Out of Stock</span><?php elseif ($stock <= 3): ?><span class="tag-badge low">Low Stock</span><?php endif; ?>
+          </div>
 
-      <div class="jewellery-img">
-        <img src="<?php echo htmlspecialchars($imgUrl); ?>" alt="<?php echo htmlspecialchars($row['name']); ?>" loading="lazy">
-      </div>
+          <button type="button" class="wish-btn <?php echo $inWish ? 'active' : ''; ?>" onclick="toggleWishlist(<?php echo $pid; ?>, this)" aria-label="Toggle wishlist">
+            <i class="<?php echo $inWish ? 'fa-solid' : 'fa-regular'; ?> fa-heart"></i>
+          </button>
 
-      <div class="card-body">
-        <?php if (!empty($row['category'])): ?>
-          <div class="cat"><?php echo htmlspecialchars($row['category']); ?></div>
-        <?php endif; ?>
-        <h3><?php echo htmlspecialchars($row['name']); ?></h3>
-        <p class="price">₹<?php echo htmlspecialchars($row['price']); ?></p>
-
-        <div class="actions">
-          <a class="btn buy-now" href="add_to_cart.php?id=<?php echo $row['id']; ?>&buy=1">
-            <i class="fa-solid fa-bolt"></i> Buy Now
+          <a href="product.php?id=<?php echo $pid; ?>" class="jewellery-img">
+            <img src="<?php echo e(resolve_image_url($p['image'])); ?>" alt="<?php echo e($p['name']); ?>" loading="lazy">
           </a>
-          <a class="btn add-cart" href="add_to_cart.php?id=<?php echo $row['id']; ?>">
-            <i class="fa-solid fa-cart-shopping"></i> Add to Cart
-          </a>
-        </div>
-      </div>
 
-    </div>
-  <?php endwhile; ?>
-
+          <div class="card-body">
+            <?php if (!empty($p['category'])): ?><div class="cat-label"><?php echo e($p['category']); ?></div><?php endif; ?>
+            <a href="product.php?id=<?php echo $pid; ?>" class="card-title"><?php echo e($p['name']); ?></a>
+            <?php if (!empty($p['material']) || !empty($p['weight_grams'])): ?>
+              <div class="card-meta">
+                <?php echo e($p['material'] ?? ''); ?>
+                <?php if (!empty($p['weight_grams'])): ?> &middot; <?php echo e(rtrim(rtrim((string)$p['weight_grams'], '0'), '.')); ?>g<?php endif; ?>
+              </div>
+            <?php endif; ?>
+            <div class="price-row">
+              <span class="price-now"><?php echo e(format_inr($p['price'])); ?></span>
+              <?php if ($hasDiscount): ?><span class="price-old"><?php echo e(format_inr($p['compare_price'])); ?></span><?php endif; ?>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="btn btn-gold btn-sm" <?php echo $stock <= 0 ? 'disabled' : ''; ?> onclick="addToCartAjax(<?php echo $pid; ?>, 1, '', true)">
+                <i class="fa-solid fa-bolt"></i> Buy Now
+              </button>
+              <button type="button" class="btn btn-dark btn-sm" <?php echo $stock <= 0 ? 'disabled' : ''; ?> onclick="addToCartAjax(<?php echo $pid; ?>, 1, '', false)">
+                <i class="fa-solid fa-cart-shopping"></i> <?php echo $stock <= 0 ? 'Sold Out' : 'Add'; ?>
+              </button>
+            </div>
+          </div>
+        </article>
+      <?php endforeach; ?>
+    <?php endif; ?>
   </div>
+
+  <?php if ($meta['total_pages'] > 1): ?>
+    <nav class="pagination" aria-label="Pagination">
+      <?php if ($meta['page'] > 1): ?>
+        <a href="<?php echo e(build_page_url($meta['page'] - 1)); ?>">&laquo; Prev</a>
+      <?php endif; ?>
+      <?php for ($i = 1; $i <= $meta['total_pages']; $i++): ?>
+        <?php if ($i === $meta['page']): ?>
+          <span class="current"><?php echo $i; ?></span>
+        <?php else: ?>
+          <a href="<?php echo e(build_page_url($i)); ?>"><?php echo $i; ?></a>
+        <?php endif; ?>
+      <?php endfor; ?>
+      <?php if ($meta['page'] < $meta['total_pages']): ?>
+        <a href="<?php echo e(build_page_url($meta['page'] + 1)); ?>">Next &raquo;</a>
+      <?php endif; ?>
+    </nav>
+  <?php endif; ?>
 </section>
 
-<!-- Footer -->
-<footer>
-  <div class="foot-panel3"><i class="fa-solid fa-gem"></i> Shahji Jewellers</div>
-
-  <div class="footpanel2">
-    <ul>
-      <p>Shop with us</p>
-      <a href="service.html">Our Services</a>
-      <a href="#">Price Trends</a>
-      <a href="#">Customer Service</a>
-    </ul>
-
-    <ul>
-      <p>Company</p>
-      <a href="about.php">About us</a>
-      <a href="contact.php">Contact us</a>
-      <a href="#">Terms & Conditions</a>
-      <a href="#">Privacy Policy</a>
-    </ul>
-
-    <ul>
-      <p>Connect with us</p>
-      <a href="#"><i class="fa-brands fa-instagram"></i> Instagram</a>
-      <a href="#"><i class="fa-brands fa-facebook"></i> Facebook</a>
-      <a href="#"><i class="fa-brands fa-x-twitter"></i> Twitter</a>
-      <a href="#"><i class="fa-brands fa-youtube"></i> YouTube</a>
-    </ul>
-  </div>
-</footer>
-
-<div class="toast" id="toast" role="status" aria-live="polite">
-  <i class="fa-solid fa-circle-check"></i> <span id="toastText"></span>
-</div>
-
-<script>
-// Mobile menu
-const menuBtn = document.getElementById('menuBtn');
-const navLinks = document.getElementById('navLinks');
-menuBtn.addEventListener('click', () => {
-  const open = navLinks.classList.toggle('open');
-  menuBtn.setAttribute('aria-expanded', open);
-  menuBtn.querySelector('i').className = open ? 'fa-solid fa-xmark' : 'fa-solid fa-bars';
-});
-
-// Update cart count from server session
-function updateCartCount(){
-  fetch('cart_count.php').then(r => r.json()).then(js => {
-    document.getElementById('cartCount').textContent = js.count || 0;
-  }).catch(err => {
-    console.error('Failed to fetch cart count', err);
-  });
-}
-
-// Initialize cart count on load
-updateCartCount();
-
-// Show a short toast when Add to Cart or Buy Now is clicked,
-// then navigate to the target link so server-side add_to_cart.php runs.
-const toast = document.getElementById('toast');
-const toastText = document.getElementById('toastText');
-
-document.querySelectorAll('a[href*="add_to_cart.php"]').forEach(function(anchor){
-  anchor.addEventListener('click', function(ev){
-    ev.preventDefault();
-    const href = this.getAttribute('href');
-    const isBuy = href.indexOf('buy=1') !== -1;
-    toastText.textContent = isBuy ? 'Added. Taking you to checkout...' : 'Product added to cart';
-    toast.classList.add('show');
-    setTimeout(function(){ window.location.href = href; }, 700);
-  });
-});
-</script>
-
-</body>
-</html>
+<?php require_once __DIR__ . '/../includes/footer.php'; ?>

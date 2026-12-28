@@ -1,34 +1,27 @@
 <?php
-include "db_connect.php";
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/auth.php';
 
-if (isset($_GET['id'])) {
-
-    $id = $_GET['id'];
-
-    // Get image path
-    $row = $conn->query("SELECT image FROM products WHERE id=$id")->fetch_assoc();
-    if ($row && isset($row['image'])) {
-        $stored = $row['image'];
-        // Support both cases: stored value may be 'uploads/filename' or just 'filename'
-        // Check project-level uploads folder and Admin's uploads path
-        $path1 = __DIR__ . '/../' . $stored; // if DB has 'uploads/filename' or 'filename'
-        $path2 = __DIR__ . '/uploads/' . $stored; // Admin/uploads/filename
-        $path3 = __DIR__ . '/../uploads/' . $stored; // ../uploads/filename
-        if (file_exists($path1)) {
-            @unlink($path1);
-        } elseif (file_exists($path2)) {
-            @unlink($path2);
-        } elseif (file_exists($path3)) {
-            @unlink($path3);
-        }
-    }
-
-    $sql = "DELETE FROM products WHERE id=$id";
-
-    if ($conn->query($sql)) {
-        echo "success";
-    } else {
-        echo "Error: " . $conn->error;
-    }
+require_admin(true);
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    json_response(['ok' => false, 'error' => 'Invalid method'], 405);
 }
-?>
+require_csrf(true);
+
+$id = (int)($_POST['id'] ?? 0);
+if ($id <= 0) {
+    json_response(['ok' => false, 'error' => 'Invalid product ID'], 422);
+}
+
+$conn = get_db();
+$res = $conn->query("SELECT image_path FROM product_images WHERE product_id = {$id}");
+if ($res) {
+    while ($r = $res->fetch_assoc()) safe_delete_upload($r['image_path']);
+}
+$stmt = $conn->prepare('DELETE FROM products WHERE id = ?');
+$stmt->bind_param('i', $id);
+$ok = $stmt->execute();
+$stmt->close();
+
+json_response(['ok' => $ok]);

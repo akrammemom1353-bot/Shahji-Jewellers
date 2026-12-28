@@ -1,0 +1,21 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & temporary files
+*.log
+logs/
+User/save_order_error.log
+User/save_order_debug.log
+
+# User uploaded files (keep folder structure)
+uploads/*
+!uploads/.gitkeep
+!uploads/.htaccess
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

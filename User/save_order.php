@@ -1,631 +1,300 @@
 <?php
-session_start();
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/cart_service.php';
+require_once __DIR__ . '/../includes/mail_service.php';
+require_once __DIR__ . '/../includes/payment_service.php';
 
-ini_set('display_errors', 0);
-ini_set('log_errors', 1);
-ini_set('error_log', __DIR__ . '/save_order_error.log');
-
-$debugLog = __DIR__ . '/save_order_debug.log';
-
-include('db_connect.php');
-
-
-// =====================================================
-// DEBUG LOG FUNCTION
-// =====================================================
-function dbg($msg)
-{
-    global $debugLog;
-
-    $ts = date('Y-m-d H:i:s');
-
-    @file_put_contents(
-        $debugLog,
-        "[{$ts}] " . $msg . "\n",
-        FILE_APPEND
-    );
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    redirect('checkout.php');
 }
-
-
-// =====================================================
-// CHECK CART
-// =====================================================
-if (!isset($_SESSION['cart']) || empty($_SESSION['cart'])) {
-
-    header('Location: c.php?error=emptycart');
-    exit;
-}
-
-
-// =====================================================
-// GET CHECKOUT DETAILS
-// =====================================================
-$name = isset($_POST['name']) ? trim($_POST['name']) : '';
-$email = isset($_POST['email']) ? trim($_POST['email']) : '';
-$phone = isset($_POST['phone']) ? trim($_POST['phone']) : '';
-$address = isset($_POST['address']) ? trim($_POST['address']) : '';
-$payment = isset($_POST['payment']) ? trim($_POST['payment']) : '';
-
-
-// =====================================================
-// BASIC VALIDATION
-// =====================================================
-if (
-    !$name ||
-    !$email ||
-    !$phone ||
-    !$address ||
-    !$payment
-) {
-
-    header('Location: c.php?error=missingdetails');
-    exit;
-}
-
-
-// =====================================================
-// TEST PAYMENT VALIDATION
-// =====================================================
-
-$paymentStatus = 'Pending';
-
-if ($payment === 'TEST') {
-
-    // Get test payment details
-    $card = isset($_POST['card_number'])
-        ? preg_replace('/\s+/', '', trim($_POST['card_number']))
-        : '';
-
-    $expiry = isset($_POST['expiry'])
-        ? trim($_POST['expiry'])
-        : '';
-
-    $cvv = isset($_POST['cvv'])
-        ? trim($_POST['cvv'])
-        : '';
-
-
-    // ---------------------------------------------
-    // TEST CARD NUMBER
-    // ---------------------------------------------
-    if ($card !== '4111111111111111') {
-
-        header('Location: c.php?error=invalidcard');
-        exit;
-    }
-
-
-    // ---------------------------------------------
-    // TEST EXPIRY
-    // Format: MM/YY
-    // ---------------------------------------------
-    if (!preg_match('/^(0[1-9]|1[0-2])\/[0-9]{2}$/', $expiry)) {
-
-        header('Location: c.php?error=invalidexpiry');
-        exit;
-    }
-
-
-    // ---------------------------------------------
-    // TEST CVV
-    // ---------------------------------------------
-    if (!preg_match('/^[0-9]{3}$/', $cvv)) {
-
-        header('Location: c.php?error=invalidcvv');
-        exit;
-    }
-
-
-    // ---------------------------------------------
-    // PAYMENT SUCCESS
-    // ---------------------------------------------
-    $paymentStatus = 'Paid';
-}
-
-
-// =====================================================
-// CREATE ORDERS TABLE
-// =====================================================
-$createOrders = "
-CREATE TABLE IF NOT EXISTS orders (
-
-    id INT AUTO_INCREMENT PRIMARY KEY,
-
-    order_code VARCHAR(64),
-
-    customer_name VARCHAR(255),
-
-    customer_email VARCHAR(255),
-
-    customer_phone VARCHAR(50),
-
-    customer_address TEXT,
-
-    payment_method VARCHAR(100),
-
-    price DECIMAL(12,2),
-
-    status VARCHAR(50) DEFAULT 'Pending',
-
-    order_date DATETIME DEFAULT CURRENT_TIMESTAMP
-
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-";
-
-
-if (!$conn->query($createOrders)) {
-
-    dbg(
-        'createOrders failed: ' .
-        $conn->error
-    );
-}
-
-
-// =====================================================
-// CREATE ORDER ITEMS TABLE
-// =====================================================
-$createItems = "
-CREATE TABLE IF NOT EXISTS order_items (
-
-    id INT AUTO_INCREMENT PRIMARY KEY,
-
-    order_id INT,
-
-    product_id INT,
-
-    product_name VARCHAR(255),
-
-    product_price DECIMAL(12,2),
-
-    quantity INT,
-
-    FOREIGN KEY (order_id)
-        REFERENCES orders(id)
-        ON DELETE CASCADE
-
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-";
-
-
-if (!$conn->query($createItems)) {
-
-    dbg(
-        'createItems failed: ' .
-        $conn->error
-    );
-}
-
-
-// =====================================================
-// CHECK REQUIRED COLUMNS
-// =====================================================
-$cols = array(
-    'customer_email',
-    'customer_phone',
-    'customer_address',
-    'payment_method',
-    'price',
-    'status',
-    'order_date'
-);
-
-array_unshift($cols, 'order_code');
-
-
-foreach ($cols as $c) {
-
-    $r = $conn->query(
-        "SHOW COLUMNS FROM orders LIKE '{$c}'"
-    );
-
-
-    if (!$r || $r->num_rows === 0) {
-
-        switch ($c) {
-
-            case 'order_code':
-
-                $alter =
-                    "ADD COLUMN order_code VARCHAR(64) AFTER id";
-
-                break;
-
-
-            case 'customer_email':
-
-                $alter =
-                    "ADD COLUMN customer_email VARCHAR(255) AFTER customer_name";
-
-                break;
-
-
-            case 'customer_phone':
-
-                $alter =
-                    "ADD COLUMN customer_phone VARCHAR(50) AFTER customer_email";
-
-                break;
-
-
-            case 'customer_address':
-
-                $alter =
-                    "ADD COLUMN customer_address TEXT AFTER customer_phone";
-
-                break;
-
-
-            case 'payment_method':
-
-                $alter =
-                    "ADD COLUMN payment_method VARCHAR(100) AFTER customer_address";
-
-                break;
-
-
-            case 'price':
-
-                $alter =
-                    "ADD COLUMN price DECIMAL(12,2) AFTER payment_method";
-
-                break;
-
-
-            case 'status':
-
-                $alter =
-                    "ADD COLUMN status VARCHAR(50) DEFAULT 'Pending' AFTER price";
-
-                break;
-
-
-            case 'order_date':
-
-                $alter =
-                    "ADD COLUMN order_date DATETIME DEFAULT CURRENT_TIMESTAMP AFTER status";
-
-                break;
-
-
-            default:
-
-                $alter = null;
+require_csrf();
+
+$conn = get_db();
+$user = current_user();
+$uid  = $user ? (int)$user['id'] : null;
+
+// Duplicate submission protection via idempotency key
+$idempotencyKey = trim((string)($_POST['idempotency_key'] ?? ''));
+if ($idempotencyKey !== '') {
+    $dup = $conn->prepare('SELECT id, payment_method, payment_status FROM orders WHERE idempotency_key = ? LIMIT 1');
+    $dup->bind_param('s', $idempotencyKey);
+    $dup->execute();
+    $existing = $dup->get_result()->fetch_assoc();
+    $dup->close();
+
+    if ($existing) {
+        $eid = (int)$existing['id'];
+        $_SESSION['last_order_id'] = $eid;
+        if ($existing['payment_method'] === 'TEST' && $existing['payment_status'] === 'pending') {
+            redirect('demo_pay.php?order_id=' . $eid);
         }
-
-
-        if ($alter) {
-
-            if (!$conn->query(
-                "ALTER TABLE orders {$alter}"
-            )) {
-
-                dbg(
-                    "ALTER orders add {$c} failed: " .
-                    $conn->error
-                );
-
-            } else {
-
-                dbg(
-                    "ALTER orders added {$c}"
-                );
-            }
-        }
+        redirect('order_success.php?order_id=' . $eid);
     }
 }
 
-
-// =====================================================
-// CALCULATE CART TOTAL
-// =====================================================
-$total = 0.0;
-
-
-foreach ($_SESSION['cart'] as $ci) {
-
-    $qty = isset($ci['qty'])
-        ? (int)$ci['qty']
-        : (
-            isset($ci['quantity'])
-            ? (int)$ci['quantity']
-            : 1
-        );
-
-
-    $price = isset($ci['price'])
-        ? (float)$ci['price']
-        : 0.0;
-
-
-    $total += $price * $qty;
+$items = cart_get_items();
+if (empty($items)) {
+    flash('cart', 'Your cart is empty.', 'error');
+    redirect('c.php');
 }
 
+// Server-side input validation
+$name    = trim((string)($_POST['name'] ?? ''));
+$email   = trim((string)($_POST['email'] ?? ''));
+$phone   = trim((string)($_POST['phone'] ?? ''));
+$address = trim((string)($_POST['address'] ?? ''));
+$city    = trim((string)($_POST['city'] ?? ''));
+$state   = trim((string)($_POST['state'] ?? ''));
+$postal  = trim((string)($_POST['postal_code'] ?? ''));
+$notes   = trim((string)($_POST['notes'] ?? ''));
+$payment = strtoupper(trim((string)($_POST['payment'] ?? 'COD')));
 
-// =====================================================
-// START DATABASE TRANSACTION
-// =====================================================
-if (!$conn->begin_transaction()) {
-
-    dbg(
-        'begin_transaction failed: ' .
-        $conn->error
-    );
-
-    header('Location: c.php?error=db');
-    exit;
+if ($payment !== 'TEST' && $payment !== 'COD') {
+    $payment = 'COD';
 }
 
+if (strlen($name) < 2 || $address === '' || $city === '' || $state === '' || $postal === '') {
+    flash('cart', 'Please fill in all required shipping address fields.', 'error');
+    redirect('checkout.php');
+}
+if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    flash('cart', 'Please enter a valid email address.', 'error');
+    redirect('checkout.php');
+}
+if (!preg_match('/^[0-9+\-\s]{7,20}$/', $phone)) {
+    flash('cart', 'Please enter a valid phone number.', 'error');
+    redirect('checkout.php');
+}
 
-// =====================================================
-// ESCAPE USER DATA
-// =====================================================
-$ename =
-    $conn->real_escape_string($name);
+$fullAddress = trim($address . ', ' . $city . ', ' . $state . ' - ' . $postal);
+$couponCode = $_SESSION['applied_coupon'] ?? null;
 
-$eemail =
-    $conn->real_escape_string($email);
+$conn->begin_transaction();
 
-$ephone =
-    $conn->real_escape_string($phone);
-
-$eaddress =
-    $conn->real_escape_string($address);
-
-$epayment =
-    $conn->real_escape_string($payment);
-
-$estatus =
-    $conn->real_escape_string($paymentStatus);
-
-$eprice =
-    number_format(
-        $total,
-        2,
-        '.',
-        ''
-    );
-
-
-// =====================================================
-// SAVE ORDER
-// =====================================================
 try {
+    // 1. Lock and verify stock & authoritative prices inside transaction
+    $subtotal = 0.0;
+    $lockedItems = [];
+    foreach ($items as $it) {
+        $pid = (int)$it['product_id'];
+        $qty = (int)$it['quantity'];
+        $stmt = $conn->prepare('
+            SELECT p.id, p.sku, p.name, p.price, p.image, p.is_active,
+                   COALESCE(i.stock_quantity, 0) AS stock_quantity
+            FROM products p
+            LEFT JOIN inventory i ON i.product_id = p.id
+            WHERE p.id = ?
+            LIMIT 1
+            FOR UPDATE
+        ');
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
 
-    // ---------------------------------------------
-    // INSERT ORDER
-    // ---------------------------------------------
-    $sql = "
-    INSERT INTO orders
-    (
-        customer_name,
-        customer_email,
-        customer_phone,
-        customer_address,
-        payment_method,
-        price,
-        status
-    )
-    VALUES
-    (
-        '{$ename}',
-        '{$eemail}',
-        '{$ephone}',
-        '{$eaddress}',
-        '{$epayment}',
-        {$eprice},
-        '{$estatus}'
-    )
-    ";
+        if (!$row || (int)$row['is_active'] !== 1) {
+            throw new RuntimeException("Product '{$it['name']}' is no longer available.");
+        }
+        $stock = (int)$row['stock_quantity'];
+        if ($stock < $qty) {
+            throw new RuntimeException("Insufficient stock for '{$row['name']}'. Only {$stock} left.");
+        }
 
+        $unitPrice = round((float)$row['price'], 2);
+        $lineTotal = round($unitPrice * $qty, 2);
+        $subtotal += $lineTotal;
 
-    if (!$conn->query($sql)) {
-
-        dbg(
-            'orders INSERT failed: ' .
-            $conn->error
-        );
-
-        dbg(
-            'SQL: ' .
-            $sql
-        );
-
-        throw new Exception('db');
+        $lockedItems[] = [
+            'product_id'     => $pid,
+            'product_sku'    => (string)($row['sku'] ?? ''),
+            'product_name'   => (string)$row['name'],
+            'variant_label'  => (string)($it['variant'] ?? ''),
+            'image_snapshot' => (string)($row['image'] ?? ''),
+            'product_price'  => $unitPrice,
+            'quantity'       => $qty,
+            'line_total'     => $lineTotal,
+        ];
     }
 
+    // 2. Re-validate coupon & totals server-side inside transaction
+    $subtotal = round($subtotal, 2);
+    $discount = 0.0;
+    $appliedCouponCode = null;
+    $appliedCouponId = null;
 
-    // Get new order ID
-    $order_id = $conn->insert_id;
-
-
-    // =================================================
-    // CREATE ORDER CODE
-    // =================================================
-    $datePart = date('Ymd');
-
-    $codePart =
-        str_pad(
-            (int)$order_id,
-            4,
-            '0',
-            STR_PAD_LEFT
-        );
-
-    $order_code =
-        'ORD' .
-        $datePart .
-        '-' .
-        $codePart;
-
-
-    // Update order code
-    $u = $conn->query(
-        "UPDATE orders
-         SET order_code='" .
-        $conn->real_escape_string($order_code) .
-        "'
-         WHERE id={$order_id}"
-    );
-
-
-    if (!$u) {
-
-        dbg(
-            'Failed to update order_code: ' .
-            $conn->error
-        );
-    }
-
-
-    // =================================================
-    // SAVE ORDER ITEMS
-    // =================================================
-    foreach ($_SESSION['cart'] as $ci) {
-
-        $pid =
-            isset($ci['id'])
-            ? (int)$ci['id']
-            : 0;
-
-
-        $pname =
-            isset($ci['name'])
-            ? $conn->real_escape_string($ci['name'])
-            : '';
-
-
-        $pprice =
-            isset($ci['price'])
-            ? number_format(
-                (float)$ci['price'],
-                2,
-                '.',
-                ''
-            )
-            : '0.00';
-
-
-        $pqty =
-            isset($ci['qty'])
-            ? (int)$ci['qty']
-            : (
-                isset($ci['quantity'])
-                ? (int)$ci['quantity']
-                : 1
-            );
-
-
-        $isql = "
-        INSERT INTO order_items
-        (
-            order_id,
-            product_id,
-            product_name,
-            product_price,
-            quantity
-        )
-        VALUES
-        (
-            {$order_id},
-            {$pid},
-            '{$pname}',
-            {$pprice},
-            {$pqty}
-        )
-        ";
-
-
-        if (!$conn->query($isql)) {
-
-            dbg(
-                'order_items INSERT failed: ' .
-                $conn->error
-            );
-
-            dbg(
-                'SQL: ' .
-                $isql
-            );
-
-            throw new Exception('db');
+    if (!empty($couponCode)) {
+        $cv = validate_coupon((string)$couponCode, $subtotal);
+        if ($cv['ok']) {
+            $discount = (float)$cv['discount'];
+            $appliedCouponCode = (string)$cv['code'];
+            $appliedCouponId = (int)$cv['coupon']['id'];
         }
     }
 
+    $taxable = max(0.0, round($subtotal - $discount, 2));
+    $gstRate = (float)app_config('gst_rate', 3);
+    $tax = round($taxable * ($gstRate / 100.0), 2);
+    $flatShip = (float)app_config('shipping_flat_fee', 199);
+    $freeThreshold = (float)app_config('free_shipping_threshold', 25000);
+    $shipping = ($taxable >= $freeThreshold) ? 0.0 : $flatShip;
+    $grandTotal = round($taxable + $tax + $shipping, 2);
 
-    // =================================================
-    // COMMIT TRANSACTION
-    // =================================================
-    if (!$conn->commit()) {
+    $paymentStatus = ($payment === 'COD') ? 'cod_pending' : 'pending';
+    $orderStatus = 'pending';
+    $legacyStatus = 'Pending';
+    $idemOrNull = $idempotencyKey !== '' ? $idempotencyKey : null;
+    $firstName = $lockedItems[0]['product_name'] ?? null;
 
-        dbg(
-            'commit failed: ' .
-            $conn->error
+    // 3. Insert order
+    $ordStmt = $conn->prepare('
+        INSERT INTO orders (
+            user_id, idempotency_key, customer_name, customer_email, customer_phone,
+            customer_address, shipping_city, shipping_state, shipping_postal_code,
+            payment_method, payment_status, order_status, product_name,
+            subtotal_amount, discount_amount, coupon_code, shipping_amount, tax_amount, total_amount,
+            price, status, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ');
+    $ordStmt->bind_param(
+        'issssssssssssddsddddss',
+        $uid, $idemOrNull, $name, $email, $phone,
+        $fullAddress, $city, $state, $postal,
+        $payment, $paymentStatus, $orderStatus, $firstName,
+        $subtotal, $discount, $appliedCouponCode, $shipping, $tax, $grandTotal,
+        $grandTotal, $legacyStatus, $notes
+    );
+    if (!$ordStmt->execute()) {
+        throw new RuntimeException('Could not create order record.');
+    }
+    $orderId = (int)$conn->insert_id;
+    $ordStmt->close();
+
+    $orderCode = generate_order_code($orderId);
+    $upCode = $conn->prepare('UPDATE orders SET order_code = ? WHERE id = ?');
+    $upCode->bind_param('si', $orderCode, $orderId);
+    $upCode->execute();
+    $upCode->close();
+
+    // 4. Insert order_items snapshots & deduct stock
+    $oiStmt = $conn->prepare('
+        INSERT INTO order_items (order_id, product_id, product_sku, product_name, variant_label, image_snapshot, product_price, quantity, line_total)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ');
+    $invStmt = $conn->prepare('UPDATE inventory SET stock_quantity = stock_quantity - ? WHERE product_id = ? AND stock_quantity >= ?');
+    $logStmt = $conn->prepare('INSERT INTO inventory_logs (product_id, change_qty, reason, reference_type, reference_id) VALUES (?, ?, ?, ?, ?)');
+
+    foreach ($lockedItems as $li) {
+        $oiStmt->bind_param(
+            'iissssdid',
+            $orderId, $li['product_id'], $li['product_sku'], $li['product_name'],
+            $li['variant_label'], $li['image_snapshot'], $li['product_price'],
+            $li['quantity'], $li['line_total']
         );
+        if (!$oiStmt->execute()) {
+            throw new RuntimeException('Could not save order items.');
+        }
 
-        throw new Exception('db');
+        $q = (int)$li['quantity'];
+        $pid = (int)$li['product_id'];
+        $invStmt->bind_param('iii', $q, $pid, $q);
+        $invStmt->execute();
+        if ($invStmt->affected_rows === 0) {
+            throw new RuntimeException("Stock changed while ordering '{$li['product_name']}'. Please retry.");
+        }
+
+        $neg = -$q;
+        $reason = 'Order placed (' . $orderCode . ')';
+        $refType = 'order';
+        $logStmt->bind_param('iissi', $pid, $neg, $reason, $refType, $orderId);
+        $logStmt->execute();
+    }
+    $oiStmt->close();
+    $invStmt->close();
+    $logStmt->close();
+
+    // 5. Increment coupon usage count if applied
+    if ($appliedCouponId !== null) {
+        $cpUp = $conn->prepare('UPDATE coupons SET used_count = used_count + 1 WHERE id = ?');
+        $cpUp->bind_param('i', $appliedCouponId);
+        $cpUp->execute();
+        $cpUp->close();
     }
 
+    // 6. Status history entry
+    $note = ($payment === 'TEST') ? 'Order created; awaiting demo/test payment.' : 'Order placed with Cash on Delivery.';
+    $sh = $conn->prepare('INSERT INTO order_status_history (order_id, old_status, new_status, note) VALUES (?, NULL, ?, ?)');
+    $sh->bind_param('iss', $orderId, $orderStatus, $note);
+    $sh->execute();
+    $sh->close();
 
-    // =================================================
-    // CLEAR CART
-    // =================================================
-    unset($_SESSION['cart']);
+    // 7. Create payment record via provider-neutral gateway
+    $gw = get_payment_gateway();
+    $provider = ($payment === 'COD') ? 'cod' : $gw->providerName();
+    $isTest = ($payment === 'COD') ? 0 : ($gw->isTestMode() ? 1 : 0);
+    $providerOrdId = null;
+    $payStatus = ($payment === 'COD') ? 'cod_pending' : 'pending';
+    $currency = (string)app_config('currency_code', 'INR');
+    $method = ($payment === 'COD') ? 'COD' : 'pending_selection';
 
+    $redirectTarget = 'order_success.php?order_id=' . $orderId;
+    if ($payment === 'TEST') {
+        $intent = $gw->createPaymentIntent([
+            'id'             => $orderId,
+            'order_code'     => $orderCode,
+            'customer_email' => $email,
+            'total_amount'   => $grandTotal,
+        ]);
+        if (!$intent['ok']) {
+            throw new RuntimeException($intent['error'] ?? 'Could not initialize payment gateway.');
+        }
+        $providerOrdId = $intent['provider_order_id'] ?? null;
+        $redirectTarget = (string)($intent['redirect_url'] ?? ('demo_pay.php?order_id=' . $orderId));
+    }
 
-    // =================================================
-    // REDIRECT TO THANK YOU PAGE
-    // =================================================
-    header(
-        'Location: thank_you.php?order_id=' .
-        $order_id
-    );
+    $payStmt = $conn->prepare('
+        INSERT INTO payments (order_id, provider, provider_order_id, method, amount, currency, status, is_test)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ');
+    $payStmt->bind_param('isssdssi', $orderId, $provider, $providerOrdId, $method, $grandTotal, $currency, $payStatus, $isTest);
+    $payStmt->execute();
+    $payStmt->close();
 
-    exit;
+    $conn->commit();
 
+    // Send confirmation email immediately for COD orders (online orders send after payment verification)
+    if ($payment === 'COD') {
+        send_order_confirmation_email([
+            'order_code'       => $orderCode,
+            'customer_name'    => $name,
+            'customer_email'   => $email,
+            'customer_address' => $fullAddress,
+            'subtotal_amount'  => $subtotal,
+            'discount_amount'  => $discount,
+            'coupon_code'      => $appliedCouponCode,
+            'shipping_amount'  => $shipping,
+            'tax_amount'       => $tax,
+            'total_amount'     => $grandTotal,
+        ], $lockedItems, false);
+    }
 
-} catch (Exception $e) {
+    // Clear cart & rotate idempotency key after successful commit
+    cart_clear();
+    rotate_idempotency_key('checkout');
 
-    // Rollback if something fails
+    // Allow session access to confirmation / payment page for guest & logged-in user
+    $_SESSION['last_order_id'] = $orderId;
+    if (!isset($_SESSION['owned_order_ids']) || !is_array($_SESSION['owned_order_ids'])) {
+        $_SESSION['owned_order_ids'] = [];
+    }
+    $_SESSION['owned_order_ids'][] = $orderId;
+
+    redirect($redirectTarget);
+
+} catch (Throwable $e) {
     $conn->rollback();
-
-
-    dbg(
-        'Transaction rolled back. Exception: ' .
-        $e->getMessage()
-    );
-
-
-    dbg(
-        'Last mysqli error: ' .
-        $conn->error
-    );
-
-
-    dbg(
-        'POST: ' .
-        print_r($_POST, true)
-    );
-
-
-    dbg(
-        'CART: ' .
-        print_r($_SESSION['cart'], true)
-    );
-
-
-    error_log(
-        'save_order.php: transaction failed, see debug log ' .
-        $debugLog
-    );
-
-
-    // Redirect back to cart
-    header(
-        'Location: c.php?error=db'
-    );
-
-    exit;
+    error_log('save_order.php failed: ' . $e->getMessage());
+    flash('cart', $e->getMessage() ?: 'Could not place your order. Please try again.', 'error');
+    redirect('checkout.php');
 }
-
-?>

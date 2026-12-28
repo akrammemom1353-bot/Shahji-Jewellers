@@ -1,36 +1,50 @@
 <?php
-session_start();
-include("../db_connect.php");
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/cart_service.php';
 
-if (!isset($_GET['action']) || !isset($_GET['id'])) {
-    header('Location: c.php');
-    exit;
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_csrf(is_ajax());
+    $action = (string)($_POST['action'] ?? '');
+    $key    = (string)($_POST['key'] ?? $_POST['id'] ?? '');
+    $qty    = isset($_POST['qty']) ? (int)$_POST['qty'] : null;
+} else {
+    $action = (string)($_GET['action'] ?? '');
+    $key    = (string)($_GET['key'] ?? $_GET['id'] ?? '');
+    $qty    = null;
 }
 
-$action = $_GET['action'];
-$id = (int)$_GET['id'];
+if ($key === '') {
+    redirect('c.php');
+}
 
-if (!isset($_SESSION['cart'][$id])) {
-    // try to find by string key
-    foreach ($_SESSION['cart'] as $k => $v) {
-        if ((int)$v['id'] === $id) { $id = $k; break; }
+$items = cart_get_items();
+$currentItem = null;
+foreach ($items as $it) {
+    if ($it['key'] === $key || (string)$it['product_id'] === $key) {
+        $currentItem = $it;
+        $key = $it['key'];
+        break;
     }
 }
 
-if (!isset($_SESSION['cart'][$id])) {
-    header('Location: c.php'); exit;
+if (!$currentItem) {
+    redirect('c.php');
 }
 
 if ($action === 'inc') {
-    $_SESSION['cart'][$id]['qty'] = isset($_SESSION['cart'][$id]['qty']) ? $_SESSION['cart'][$id]['qty'] + 1 : 2;
+    $res = cart_update_quantity($key, $currentItem['quantity'] + 1);
 } elseif ($action === 'dec') {
-    if (isset($_SESSION['cart'][$id]['qty']) && $_SESSION['cart'][$id]['qty'] > 1) {
-        $_SESSION['cart'][$id]['qty']--;
-    }
+    $res = cart_update_quantity($key, $currentItem['quantity'] - 1);
+} elseif ($action === 'set' && $qty !== null) {
+    $res = cart_update_quantity($key, $qty);
 } elseif ($action === 'remove') {
-    unset($_SESSION['cart'][$id]);
+    $res = cart_remove_item($key);
+} else {
+    $res = ['ok' => false, 'error' => 'Invalid cart action.'];
 }
 
-header('Location: c.php');
-exit;
-?>
+if (!$res['ok']) {
+    flash('cart', $res['error'], 'error');
+}
+redirect('c.php');

@@ -1,50 +1,47 @@
 <?php
-session_start();
-include("db_connect.php");
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/cart_service.php';
 
-if (!isset($_GET['id'])) {
-    die("Product ID not received");
-}
+$isJson = is_ajax() || (($_POST['format'] ?? $_GET['format'] ?? '') === 'json');
 
-$id = intval($_GET['id']);
-
-// Fetch product from database
-$sql = "SELECT * FROM products WHERE id = $id";
-$result = $conn->query($sql);
-
-if ($result->num_rows == 0) {
-    die("Product not found");
-}
-
-$product = $result->fetch_assoc();
-
-// Start cart
-if (!isset($_SESSION['cart'])) {
-    $_SESSION['cart'] = [];
-}
-
-// If product already exists → increase qty
-if (isset($_SESSION['cart'][$id])) {
-    $_SESSION['cart'][$id]['qty'] += 1;
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if ($isJson) {
+        require_csrf(true);
+    } else {
+        require_csrf(false);
+    }
+    $id      = (int)($_POST['product_id'] ?? $_POST['id'] ?? 0);
+    $qty     = max(1, (int)($_POST['qty'] ?? 1));
+    $variant = trim((string)($_POST['variant'] ?? ''));
+    $buy     = !empty($_POST['buy']);
 } else {
-    $_SESSION['cart'][$id] = [
-        "id" => $product['id'],
-        "name" => $product['name'],
-        "price" => $product['price'],
-        "image" => $product['image'],
-        "qty" => 1
-    ];
+    // Legacy GET link support
+    $id      = (int)($_GET['id'] ?? 0);
+    $qty     = max(1, (int)($_GET['qty'] ?? 1));
+    $variant = trim((string)($_GET['variant'] ?? ''));
+    $buy     = !empty($_GET['buy']);
 }
 
-// Redirect to cart page
-// Redirect: if 'buy' param is present, go to server cart page `c.php`, otherwise back to collection
-$buy = isset($_GET['buy']) ? (int)$_GET['buy'] : 0;
+if ($id <= 0) {
+    if ($isJson) json_response(['ok' => false, 'error' => 'Invalid product ID.'], 422);
+    redirect('collection.php');
+}
+
+$res = cart_add_item($id, $qty, $variant);
+
+if ($isJson) {
+    json_response($res, $res['ok'] ? 200 : 422);
+}
+
+if (!$res['ok']) {
+    flash('cart', $res['error'], 'error');
+    redirect(safe_back_url('collection.php'));
+}
+
 if ($buy) {
-    header("Location: c.php");
-} else {
-    // send back to collection or wherever the request originated
-    $back = isset($_SERVER['HTTP_REFERER']) ? $_SERVER['HTTP_REFERER'] : 'collection.php';
-    header("Location: " . $back);
+    redirect('c.php');
 }
-exit;
-?>
+flash('cart', 'Product added to your cart.', 'ok');
+redirect(safe_back_url('collection.php'));

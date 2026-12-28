@@ -1,434 +1,144 @@
 <?php
-include("db_connect.php");  // <-- update path if needed
+require_once __DIR__ . '/../includes/admin_layout.php';
+$admin = require_admin();
+$conn = get_db();
 
-// pending orders count
-$pending_res = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM orders WHERE status='Pending'");
-$pending_row = mysqli_fetch_assoc($pending_res);
-$pending_count = $pending_row ? (int)$pending_row['cnt'] : 0;
+$statuses = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
+$filterStatus = strtolower(trim((string)($_GET['status'] ?? 'all')));
+$search = trim((string)($_GET['q'] ?? ''));
 
-// Handle status update from admin (Yes/No -> Completed/Pending)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status']) && isset($_POST['order_id'])) {
-  $oid = (int)$_POST['order_id'];
-  $val = $_POST['status_val'] === 'yes' ? 'Completed' : 'Pending';
-  $u = mysqli_query($conn, "UPDATE orders SET status='" . mysqli_real_escape_string($conn, $val) . "' WHERE id={$oid}");
-  // redirect to avoid repost
-  header('Location: order.php');
-  exit;
+$where = ['1=1'];
+$types = '';
+$params = [];
+if (in_array($filterStatus, $statuses, true)) {
+    $where[] = 'o.order_status = ?';
+    $types .= 's';
+    $params[] = $filterStatus;
 }
+if ($search !== '') {
+    $like = '%' . $search . '%';
+    $where[] = '(o.order_code LIKE ? OR o.customer_name LIKE ? OR o.customer_email LIKE ? OR o.customer_phone LIKE ?)';
+    $types .= 'ssss';
+    array_push($params, $like, $like, $like, $like);
+}
+
+$sql = "SELECT o.*,
+               GROUP_CONCAT(CONCAT(oi.product_name, ' ×', oi.quantity) SEPARATOR ', ') AS items_summary,
+               (SELECT p.is_test FROM payments p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS pay_is_test
+        FROM orders o
+        LEFT JOIN order_items oi ON oi.order_id = o.id
+        WHERE " . implode(' AND ', $where) . "
+        GROUP BY o.id
+        ORDER BY o.id DESC";
+$stmt = $conn->prepare($sql);
+if ($types !== '') $stmt->bind_param($types, ...$params);
+$stmt->execute();
+$orders = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$stmt->close();
+
+// Status counts
+$counts = ['all' => 0];
+foreach ($statuses as $s) $counts[$s] = 0;
+if ($cr = $conn->query('SELECT order_status, COUNT(*) AS c FROM orders GROUP BY order_status')) {
+    while ($r = $cr->fetch_assoc()) {
+        $counts[$r['order_status']] = (int)$r['c'];
+        $counts['all'] += (int)$r['c'];
+    }
+}
+
+admin_header('Customer Orders', 'View orders, payment status, and update fulfilment stages.', 'orders', $admin);
 ?>
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shahji Admin | Orders</title>
 
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
-
-<style>
-  :root {
-    --gold: #d4af37;
-    --gold-soft: #f1d88d;
-    --gold-glow: rgba(212,175,55,0.15);
-    --bg: #0f0d0a;
-    --panel: #171410;
-    --panel-2: #1d1914;
-    --line: rgba(212,175,55,0.14);
-    --text: #f3ecdc;
-    --muted: #8f8570;
-    --danger: #c9776b;
-    --success: #7fc49a;
-    --radius: 12px;
-  }
-
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: 'Inter', system-ui, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    display: flex;
-    min-height: 100vh;
-    font-size: 14px;
-  }
-
-  /* ========== SIDEBAR ========== */
-  .sidebar {
-    width: 240px;
-    background: var(--panel);
-    border-right: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    padding: 26px 16px;
-    position: sticky;
-    top: 0;
-    height: 100vh;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 10px 26px;
-    font-family: 'Playfair Display', serif;
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--gold);
-  }
-  .brand .logo {
-    width: 36px; height: 36px;
-    border: 1px solid var(--gold);
-    border-radius: 50%;
-    display: grid; place-items: center;
-    font-size: 14px;
-  }
-  .nav-label {
-    font-size: 11px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--muted);
-    padding: 0 12px 10px;
-  }
-  .nav { display: flex; flex-direction: column; gap: 4px; }
-  .nav a {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    text-decoration: none;
-    color: var(--muted);
-    padding: 11px 14px;
-    border-radius: 10px;
-    font-weight: 500;
-    transition: all .2s;
-    position: relative;
-  }
-  .nav a i { width: 18px; text-align: center; }
-  .nav a:hover { color: var(--text); background: var(--panel-2); }
-  .nav a.active { color: var(--gold); background: var(--gold-glow); }
-  .nav a.active::before {
-    content: "";
-    position: absolute;
-    left: 0; top: 10px; bottom: 10px;
-    width: 3px;
-    border-radius: 3px;
-    background: var(--gold);
-  }
-  .nav .logout { margin-top: auto; color: var(--danger); }
-  .nav .logout:hover { background: rgba(201,119,107,0.1); color: #e89a8f; }
-  .nav .badge {
-    margin-left: auto;
-    min-width: 22px; height: 22px; padding: 0 7px;
-    display: inline-grid; place-items: center;
-    border-radius: 999px;
-    background: linear-gradient(135deg, var(--gold-soft), var(--gold));
-    color: #1a1206;
-    font-size: 12px;
-    font-weight: 700;
-  }
-
-  /* ========== MAIN ========== */
-  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    padding: 18px 32px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--line);
-    position: sticky;
-    top: 0;
-    z-index: 10;
-  }
-  .page-title h1 {
-    font-family: 'Playfair Display', serif;
-    font-size: 22px;
-    font-weight: 700;
-  }
-  .page-title p { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .topbar-right { display: flex; align-items: center; gap: 18px; }
-  .search {
-    display: flex; align-items: center; gap: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    padding: 9px 14px;
-    border-radius: 10px;
-    min-width: 260px;
-    color: var(--muted);
-  }
-  .search input {
-    background: none; border: none; outline: none;
-    color: var(--text); width: 100%;
-    font-family: inherit; font-size: 14px;
-  }
-  .search::placeholder { color: var(--muted); }
-  .search:focus-within { border-color: var(--gold); }
-  .icon-btn {
-    width: 40px; height: 40px;
-    display: grid; place-items: center;
-    border-radius: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    color: var(--gold);
-    cursor: pointer;
-  }
-  .avatar {
-    width: 40px; height: 40px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, var(--gold-soft), var(--gold));
-    color: #1a1206;
-    display: grid; place-items: center;
-    font-weight: 700;
-  }
-
-  .content { padding: 28px 32px 40px; }
-
-  /* ========== SUMMARY ========== */
-  .summary {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 18px 22px;
-    margin-bottom: 22px;
-    max-width: 320px;
-  }
-  .summary .card-icon {
-    width: 42px; height: 42px;
-    border-radius: 10px;
-    display: grid; place-items: center;
-    background: var(--gold-glow);
-    color: var(--gold);
-    font-size: 16px;
-  }
-  .summary small { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
-  .summary strong { font-family: 'Playfair Display', serif; font-size: 26px; color: var(--text); }
-
-  /* ========== TABLE ========== */
-  .table-wrap {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    overflow-x: auto;
-  }
-  .table { width: 100%; border-collapse: collapse; min-width: 900px; }
-  .table th, .table td {
-    padding: 14px 18px;
-    text-align: left;
-    border-bottom: 1px solid var(--line);
-    vertical-align: middle;
-  }
-  .table th {
-    background: var(--panel-2);
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    white-space: nowrap;
-  }
-  .table td { color: var(--text); }
-  .table tbody tr { transition: background .2s; }
-  .table tbody tr:hover { background: var(--gold-glow); }
-  .table tbody tr:last-child td { border-bottom: none; }
-
-  .table td:first-child { color: var(--gold); font-weight: 600; white-space: nowrap; }
-  .table td:nth-child(2) { font-weight: 600; }
-  .table td:nth-child(3) { color: var(--muted); white-space: nowrap; font-size: 13px; }
-  .table td:nth-child(4) { color: var(--muted); min-width: 220px; line-height: 1.6; }
-  .table td:nth-child(6) { font-family: 'Playfair Display', serif; color: var(--gold); font-weight: 700; font-size: 15px; white-space: nowrap; }
-
-  /* Status select + badge */
-  .status-toggle {
-    padding: 8px 12px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    color: var(--text);
-    font-family: inherit;
-    font-size: 13px;
-    outline: none;
-    cursor: pointer;
-    transition: border-color .2s;
-  }
-  .status-toggle:focus, .status-toggle:hover { border-color: var(--gold); }
-  .status-toggle option { background: var(--panel-2); color: var(--text); }
-
-  .status-badge {
-    display: inline-block;
-    margin-left: 8px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    background: var(--gold-glow);
-    color: var(--gold);
-    border: 1px solid rgba(212,175,55,0.3);
-    text-transform: capitalize;
-  }
-
-  .empty-row td { text-align: center; color: var(--muted); padding: 30px; }
-
-  @media (max-width: 900px) {
-    .sidebar { width: 200px; }
-    .search { min-width: 180px; }
-    .topbar { padding: 16px 20px; }
-    .content { padding: 20px; }
-  }
-  @media (max-width: 680px) {
-    body { flex-direction: column; }
-    .sidebar { width: 100%; height: auto; position: relative; flex-direction: row; flex-wrap: wrap; padding: 14px; }
-    .brand { padding: 0 10px 0 0; }
-    .nav { flex-direction: row; flex-wrap: wrap; }
-    .nav-label { display: none; }
-    .nav .logout { margin-top: 0; }
-    .nav .badge { margin-left: 6px; }
-    .search { display: none; }
-  }
-</style>
-</head>
-<body>
-
-<aside class="sidebar">
-  <div class="brand">
-    <span class="logo"><i class="fa-solid fa-gem"></i></span>
-    <span>Shahji</span>
-  </div>
-  <div class="nav-label">Main Menu</div>
-  <nav class="nav">
-    <a href="Dash.php"><i class="fa-solid fa-chart-line"></i> Dashboard</a>
-    <a href="product.php"><i class="fa-solid fa-gem"></i> Products</a>
-    <a href="feedback.php"><i class="fa-solid fa-comment"></i> Feedback</a>
-    <a href="order.php" class="active">
-      <i class="fa-solid fa-box"></i> Orders
-      <?php if($pending_count>0) echo "<span class='badge'>".$pending_count."</span>"; ?>
-    </a>
-
-    <a href="appointments.php"><i class="fa-solid fa-calendar"></i> Appointments</a>
-    <a href="login.php" class="logout"><i class="fa-solid fa-right-from-bracket"></i> Logout</a>
-  </nav>
-</aside>
-
-<div class="main">
-  <header class="topbar">
-    <div class="page-title">
-      <h1>Customer Orders</h1>
-      <p>Track and update order status</p>
-    </div>
-    <div class="topbar-right">
-      <div class="search">
-        <i class="fa-solid fa-magnifying-glass"></i>
-        <input type="text" id="searchOrder" placeholder="Search by name or ID...">
-      </div>
-      <div class="icon-btn"><i class="fa-regular fa-bell"></i></div>
-      <div class="avatar">A</div>
-    </div>
-  </header>
-
-  <div class="content">
-
-    <div class="summary">
-      <div class="card-icon"><i class="fa-solid fa-hourglass-half"></i></div>
-      <div>
-        <small>Pending Orders</small>
-        <strong><?php echo $pending_count; ?></strong>
-      </div>
-    </div>
-
-    <div class="table-wrap">
-      <table class="table" id="ordersTable">
-        <thead>
-          <tr>
-            <th>Order ID</th>
-            <th>Customer</th>
-            <th>Date</th>
-            <th>Products</th>
-            <th>Status (Yes/No)</th>
-            <th>Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          <?php
-            // Fetch orders with concatenated product names
-            $res = mysqli_query($conn, "SELECT o.*, GROUP_CONCAT(oi.product_name SEPARATOR ', ') AS products FROM orders o LEFT JOIN order_items oi ON oi.order_id=o.id GROUP BY o.id ORDER BY o.id DESC");
-            if (mysqli_num_rows($res) === 0) {
-              echo "<tr class='empty-row'><td colspan='6'>No orders yet</td></tr>";
-            }
-            while ($row = mysqli_fetch_assoc($res)) {
-          ?>
-          <tr>
-            <td><?php
-                  // Prefer stored order_code if present, otherwise fallback to formatted code
-                  if (!empty($row['order_code'])) {
-                      echo htmlspecialchars($row['order_code']);
-                  } else {
-                      $datePart = isset($row['order_date']) ? date('Ymd', strtotime($row['order_date'])) : date('Ymd');
-                      $idPart = str_pad((int)$row['id'], 4, '0', STR_PAD_LEFT);
-                      echo 'ORD' . $datePart . '-' . $idPart;
-                  }
-                ?></td>
-            <td><?php echo htmlspecialchars($row['customer_name']); ?></td>
-            <td><?php echo htmlspecialchars($row['order_date']); ?></td>
-            <td><?php echo htmlspecialchars($row['products'] ?? '—'); ?></td>
-            <td>
-              <select data-order-id="<?php echo (int)$row['id']; ?>" class="status-toggle">
-                <option value="no" <?php if(strtolower($row['status']) !== 'completed') echo 'selected'; ?>>No</option>
-                <option value="yes" <?php if(strtolower($row['status']) === 'completed') echo 'selected'; ?>>Yes</option>
-              </select>
-              <span class="status-badge">
-                <?php echo htmlspecialchars($row['status']); ?>
-              </span>
-            </td>
-            <td>₹<?php echo htmlspecialchars($row['price']); ?></td>
-          </tr>
-          <?php } ?>
-        </tbody>
-      </table>
-    </div>
-
-  </div>
+<div class="toolbar">
+  <a href="order.php?status=all" class="filter-pill <?php echo $filterStatus === 'all' ? 'active' : ''; ?>">All (<?php echo $counts['all']; ?>)</a>
+  <?php foreach ($statuses as $s): ?>
+    <a href="order.php?status=<?php echo $s; ?>" class="filter-pill <?php echo $filterStatus === $s ? 'active' : ''; ?>"><?php echo ucfirst($s); ?> (<?php echo $counts[$s]; ?>)</a>
+  <?php endforeach; ?>
+  <form method="GET" action="order.php" style="margin-left:auto; display:flex; gap:8px;">
+    <input type="hidden" name="status" value="<?php echo e($filterStatus); ?>">
+    <input class="input" type="text" name="q" value="<?php echo e($search); ?>" placeholder="Search order code or customer..." style="width:230px; padding:7px 12px;">
+    <button type="submit" class="btn btn-dark btn-sm">Search</button>
+  </form>
 </div>
 
-<script>
-document.getElementById('searchOrder').addEventListener('keyup', function(){
-  const q = this.value.toLowerCase();
-  document.querySelectorAll('#ordersTable tbody tr').forEach(row=>{
-    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
-  });
-});
+<div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>Order</th><th>Customer</th><th>Items</th><th>Payment</th><th>Status</th><th>Total</th><th>Action</th></tr>
+    </thead>
+    <tbody>
+      <?php if (empty($orders)): ?>
+        <tr class="empty-row"><td colspan="7">No orders found.</td></tr>
+      <?php else: foreach ($orders as $o):
+        $oid = (int)$o['id'];
+        $stClass = match($o['order_status']) {
+          'delivered' => 'pill-ok', 'shipped' => 'pill-info', 'confirmed' => 'pill-gold', 'cancelled' => 'pill-danger', default => 'pill-warn'
+        };
+      ?>
+        <tr>
+          <td>
+            <a href="order_detail.php?id=<?php echo $oid; ?>" style="color:var(--gold); font-weight:600;"><?php echo e($o['order_code']); ?></a>
+            <div style="font-size:11.5px; color:var(--muted);"><?php echo e(date('d M Y, h:i A', strtotime($o['order_date']))); ?></div>
+          </td>
+          <td>
+            <strong><?php echo e($o['customer_name']); ?></strong>
+            <div style="font-size:11.5px; color:var(--muted);"><?php echo e($o['customer_email']); ?></div>
+          </td>
+          <td style="max-width:240px; font-size:12.5px; color:var(--muted);"><?php echo e($o['items_summary'] ?: '—'); ?></td>
+          <td>
+            <span class="pill <?php echo $o['payment_status'] === 'paid' ? 'pill-ok' : ($o['payment_status'] === 'failed' ? 'pill-danger' : 'pill-muted'); ?>"><?php echo e(str_replace('_', ' ', $o['payment_status'])); ?></span>
+            <?php if ((int)$o['pay_is_test'] === 1): ?><span class="pill pill-gold" style="font-size:10px;">TEST</span><?php endif; ?>
+            <div style="font-size:11px; color:var(--muted); margin-top:2px;"><?php echo e($o['payment_method']); ?></div>
+          </td>
+          <td>
+            <select class="input order-status-select" data-order-id="<?php echo $oid; ?>" style="width:132px; padding:6px 8px; font-size:12.5px;">
+              <?php foreach ($statuses as $s): ?>
+                <option value="<?php echo $s; ?>" <?php echo $o['order_status'] === $s ? 'selected' : ''; ?>><?php echo ucfirst($s); ?></option>
+              <?php endforeach; ?>
+            </select>
+            <div style="margin-top:4px;"><span class="pill <?php echo $stClass; ?> js-status-pill"><?php echo e($o['order_status']); ?></span></div>
+          </td>
+          <td class="price-gold"><?php echo e(format_inr($o['total_amount'] ?: $o['price'])); ?></td>
+          <td><a href="order_detail.php?id=<?php echo $oid; ?>" class="btn btn-dark btn-sm"><i class="fa-regular fa-eye"></i> View</a></td>
+        </tr>
+      <?php endforeach; endif; ?>
+    </tbody>
+  </table>
+</div>
 
-// Attach AJAX status handlers
-document.querySelectorAll('.status-toggle').forEach(function(sel){
+<?php
+admin_footer(<<<'JS'
+<script>
+const csrf = document.querySelector('meta[name="csrf-token"]').content;
+const pillMap = { delivered:'pill-ok', shipped:'pill-info', confirmed:'pill-gold', cancelled:'pill-danger', pending:'pill-warn' };
+
+document.querySelectorAll('.order-status-select').forEach(sel => {
   sel.addEventListener('change', function(){
-    const orderId = this.getAttribute('data-order-id');
-    const val = this.value;
-    // send POST to update_order_status.php
-    const form = new FormData();
-    form.append('order_id', orderId);
-    form.append('status_val', val);
-    fetch('update_order_status.php', { method: 'POST', body: form })
-      .then(r => r.text())
-      .then(text => {
-        // Try parsing JSON; if server returned HTML or error text, show it
-        try {
-          const js = JSON.parse(text);
-          if (js.ok) {
-            const badge = this.parentElement.querySelector('.status-badge');
-            if (badge) badge.textContent = js.status;
-          } else {
-            alert('Update failed: ' + (js.error || text));
-            console.error('Server response:', text);
+    const fd = new FormData();
+    fd.append('_csrf_token', csrf);
+    fd.append('order_id', this.dataset.orderId);
+    fd.append('status', this.value);
+
+    const prevDisabled = this.disabled;
+    this.disabled = true;
+
+    fetch('update_order_status.php', { method: 'POST', body: fd })
+      .then(r => r.json())
+      .then(data => {
+        this.disabled = prevDisabled;
+        if (data.ok) {
+          const pill = this.parentElement.querySelector('.js-status-pill');
+          if (pill) {
+            pill.textContent = data.status;
+            pill.className = 'pill ' + (pillMap[data.status] || 'pill-muted') + ' js-status-pill';
           }
-        } catch (e) {
-          alert('Server error: ' + text);
-          console.error('Non-JSON response from server:', text);
+        } else {
+          alert('Failed: ' + (data.error || 'Unknown error'));
         }
-      }).catch(err => { alert('Network error'); console.error(err); });
+      })
+      .catch(() => { this.disabled = prevDisabled; alert('Network error.'); });
   });
 });
 </script>
-
-</body>
-</html>
+JS);
+?>

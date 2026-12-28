@@ -1,487 +1,386 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shahji Admin | Products</title>
+<?php
+require_once __DIR__ . '/../includes/admin_layout.php';
+$admin = require_admin();
+$conn = get_db();
 
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
+// Categories for dropdown
+$categories = [];
+$cr = $conn->query("SELECT id, name FROM categories ORDER BY sort_order ASC, name ASC");
+if ($cr) while ($r = $cr->fetch_assoc()) $categories[] = $r;
 
-<style>
-  :root {
-    --gold: #d4af37;
-    --gold-soft: #f1d88d;
-    --gold-glow: rgba(212,175,55,0.15);
-    --bg: #0f0d0a;
-    --panel: #171410;
-    --panel-2: #1d1914;
-    --line: rgba(212,175,55,0.14);
-    --text: #f3ecdc;
-    --muted: #8f8570;
-    --danger: #c9776b;
-    --radius: 12px;
-  }
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_csrf();
+    $action = (string)($_POST['action'] ?? '');
 
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: 'Inter', system-ui, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    display: flex;
-    min-height: 100vh;
-    font-size: 14px;
-  }
+    if ($action === 'save') {
+        $id = (int)($_POST['id'] ?? 0);
+        $name = trim((string)($_POST['name'] ?? ''));
+        $categoryId = (int)($_POST['category_id'] ?? 0);
+        $sku = trim((string)($_POST['sku'] ?? ''));
+        $price = max(0, (float)($_POST['price'] ?? 0));
+        $comparePrice = ($_POST['compare_price'] ?? '') !== '' ? (float)$_POST['compare_price'] : null;
+        $material = trim((string)($_POST['material'] ?? ''));
+        $purity = trim((string)($_POST['purity'] ?? ''));
+        $weight = ($_POST['weight_grams'] ?? '') !== '' ? (float)$_POST['weight_grams'] : null;
+        $dimensions = trim((string)($_POST['dimensions'] ?? ''));
+        $variantsRaw = trim((string)($_POST['variants'] ?? ''));
+        $shortDesc = trim((string)($_POST['short_description'] ?? ''));
+        $desc = trim((string)($_POST['description'] ?? ''));
+        $stockQty = max(0, (int)($_POST['stock_quantity'] ?? 0));
+        $lowThresh = max(0, (int)($_POST['low_stock_threshold'] ?? 3));
+        $isFeatured = !empty($_POST['is_featured']) ? 1 : 0;
+        $isActive = !empty($_POST['is_active']) ? 1 : 0;
 
-  /* ========== SIDEBAR ========== */
-  .sidebar {
-    width: 240px;
-    background: var(--panel);
-    border-right: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    padding: 26px 16px;
-    position: sticky;
-    top: 0;
-    height: 100vh;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 10px 26px;
-    font-family: 'Playfair Display', serif;
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--gold);
-  }
-  .brand .logo {
-    width: 36px; height: 36px;
-    border: 1px solid var(--gold);
-    border-radius: 50%;
-    display: grid; place-items: center;
-    font-size: 14px;
-  }
-  .nav-label {
-    font-size: 11px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--muted);
-    padding: 0 12px 10px;
-  }
-  .nav { display: flex; flex-direction: column; gap: 4px; }
-  .nav a {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    text-decoration: none;
-    color: var(--muted);
-    padding: 11px 14px;
-    border-radius: 10px;
-    font-weight: 500;
-    transition: all .2s;
-    position: relative;
-  }
-  .nav a i { width: 18px; text-align: center; }
-  .nav a:hover { color: var(--text); background: var(--panel-2); }
-  .nav a.active { color: var(--gold); background: var(--gold-glow); }
-  .nav a.active::before {
-    content: "";
-    position: absolute;
-    left: 0; top: 10px; bottom: 10px;
-    width: 3px;
-    border-radius: 3px;
-    background: var(--gold);
-  }
-  .nav .logout { margin-top: auto; color: var(--danger); }
-  .nav .logout:hover { background: rgba(201,119,107,0.1); color: #e89a8f; }
+        if ($name === '' || $price <= 0) {
+            flash('admin', 'Product name and a positive price are required.', 'error');
+            redirect('product.php' . ($id > 0 ? '?edit=' . $id : ''));
+        }
 
-  /* ========== MAIN ========== */
-  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+        // Resolve category name
+        $categoryName = '';
+        foreach ($categories as $c) {
+            if ((int)$c['id'] === $categoryId) { $categoryName = $c['name']; break; }
+        }
+        $catIdOrNull = $categoryId > 0 ? $categoryId : null;
+        $variantsArr = array_values(array_filter(array_map('trim', explode(',', $variantsRaw))));
+        $variantsJson = !empty($variantsArr) ? json_encode($variantsArr) : null;
 
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    padding: 18px 32px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--line);
-    position: sticky;
-    top: 0;
-    z-index: 10;
-  }
-  .page-title h1 {
-    font-family: 'Playfair Display', serif;
-    font-size: 22px;
-    font-weight: 700;
-  }
-  .page-title p { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .topbar-right { display: flex; align-items: center; gap: 18px; }
-  .search {
-    display: flex; align-items: center; gap: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    padding: 9px 14px;
-    border-radius: 10px;
-    min-width: 260px;
-    color: var(--muted);
-  }
-  .search input {
-    background: none; border: none; outline: none;
-    color: var(--text); width: 100%;
-    font-family: inherit; font-size: 14px;
-  }
-  .search:focus-within { border-color: var(--gold); }
-  .icon-btn {
-    width: 40px; height: 40px;
-    display: grid; place-items: center;
-    border-radius: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    color: var(--gold);
-    cursor: pointer;
-  }
-  .avatar {
-    width: 40px; height: 40px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, var(--gold-soft), var(--gold));
-    color: #1a1206;
-    display: grid; place-items: center;
-    font-weight: 700;
-  }
+        // Handle optional image upload
+        $imageFile = trim((string)($_POST['existing_image'] ?? ''));
+        $newUpload = false;
+        if (!empty($_FILES['image']['name'])) {
+            $up = validate_and_upload_image($_FILES['image']);
+            if (!$up['ok']) {
+                flash('admin', $up['error'], 'error');
+                redirect('product.php' . ($id > 0 ? '?edit=' . $id : ''));
+            }
+            $imageFile = $up['filename'];
+            $newUpload = true;
+        }
 
-  .content { padding: 28px 32px 40px; }
+        if ($id === 0 && $imageFile === '') {
+            flash('admin', 'Please upload a primary product image.', 'error');
+            redirect('product.php');
+        }
 
-  /* ========== ADD PRODUCT FORM ========== */
-  .panel {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 22px;
-    margin-bottom: 22px;
-  }
-  .panel-head {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 18px;
-  }
-  .panel-head h3 {
-    font-family: 'Playfair Display', serif;
-    font-size: 18px;
-    font-weight: 700;
-  }
-  .panel-head span { color: var(--muted); font-size: 12px; }
+        $conn->begin_transaction();
+        try {
+            if ($id > 0) {
+                if ($sku === '') $sku = 'SHJ-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
+                $stmt = $conn->prepare("UPDATE products SET
+                    category_id=?, sku=?, name=?, category=?, short_description=?, description=?,
+                    material=?, purity=?, weight_grams=?, dimensions=?, variants_json=?,
+                    price=?, compare_price=?, image=?, is_featured=?, is_active=?
+                    WHERE id=?");
+                $stmt->bind_param(
+                    'isssssssdssddsiii',
+                    $catIdOrNull, $sku, $name, $categoryName, $shortDesc, $desc,
+                    $material, $purity, $weight, $dimensions, $variantsJson,
+                    $price, $comparePrice, $imageFile, $isFeatured, $isActive, $id
+                );
+                if (!$stmt->execute()) throw new RuntimeException($stmt->error);
+                $stmt->close();
 
-  #productForm {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    align-items: center;
-  }
-  #productForm input,
-  #productForm select {
-    flex: 1 1 200px;
-    padding: 11px 14px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    color: var(--text);
-    font-family: inherit;
-    font-size: 14px;
-    outline: none;
-    transition: border-color .2s;
-  }
-  #productForm input[type="file"] { color: var(--muted); padding: 9px 12px; }
-  #productForm input::placeholder { color: var(--muted); }
-  #productForm select option { background: var(--panel-2); color: var(--text); }
-  #productForm input:focus,
-  #productForm select:focus { border-color: var(--gold); }
+                // Update inventory & log delta
+                $curRes = $conn->query("SELECT stock_quantity FROM inventory WHERE product_id = {$id} LIMIT 1");
+                $oldStock = $curRes && ($cr = $curRes->fetch_assoc()) ? (int)$cr['stock_quantity'] : 0;
+                $inv = $conn->prepare("INSERT INTO inventory (product_id, stock_quantity, low_stock_threshold) VALUES (?, ?, ?)
+                                       ON DUPLICATE KEY UPDATE stock_quantity = VALUES(stock_quantity), low_stock_threshold = VALUES(low_stock_threshold)");
+                $inv->bind_param('iii', $id, $stockQty, $lowThresh);
+                $inv->execute();
+                $inv->close();
 
-  #productForm button {
-    padding: 11px 22px;
-    border: none;
-    border-radius: 10px;
-    background: linear-gradient(135deg, var(--gold-soft), var(--gold) 50%, #b98a1e);
-    color: #1a1206;
-    font-weight: 600;
-    font-family: inherit;
-    cursor: pointer;
-    box-shadow: 0 8px 20px rgba(212,175,55,0.2);
-    transition: transform .2s, box-shadow .2s;
-  }
-  #productForm button:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(212,175,55,0.3); }
+                $delta = $stockQty - $oldStock;
+                if ($delta !== 0) {
+                    $adminId = (int)$admin['id'];
+                    $reason = 'Manual stock adjustment (admin)';
+                    $rt = 'admin';
+                    $lg = $conn->prepare('INSERT INTO inventory_logs (product_id, change_qty, reason, reference_type, created_by_admin_id) VALUES (?, ?, ?, ?, ?)');
+                    $lg->bind_param('iissi', $id, $delta, $reason, $rt, $adminId);
+                    $lg->execute();
+                    $lg->close();
+                }
 
-  /* ========== FILTERS ========== */
-  .filters { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
-  .filters button {
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    color: var(--muted);
-    padding: 8px 16px;
-    border-radius: 999px;
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 500;
-    transition: all .2s;
-  }
-  .filters button:hover { color: var(--text); border-color: rgba(212,175,55,0.4); }
-  .filters button.active {
-    background: var(--gold-glow);
-    color: var(--gold);
-    border-color: rgba(212,175,55,0.45);
-  }
+                if ($newUpload) {
+                    $conn->query("UPDATE product_images SET is_primary = 0 WHERE product_id = {$id}");
+                    $im = $conn->prepare('INSERT INTO product_images (product_id, image_path, alt_text, is_primary, sort_order) VALUES (?, ?, ?, 1, 0)');
+                    $im->bind_param('iss', $id, $imageFile, $name);
+                    $im->execute();
+                    $im->close();
+                }
 
-  /* ========== TABLE ========== */
-  .table-wrap {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    overflow: hidden;
-  }
-  .table { width: 100%; border-collapse: collapse; }
-  .table th, .table td {
-    padding: 14px 18px;
-    text-align: left;
-    border-bottom: 1px solid var(--line);
-  }
-  .table th {
-    background: var(--panel-2);
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-  }
-  .table td { color: var(--text); }
-  .table tbody tr { transition: background .2s; }
-  .table tbody tr:hover { background: var(--gold-glow); }
-  .table tbody tr:last-child td { border-bottom: none; }
-  .table img {
-    width: 56px; height: 56px;
-    border-radius: 10px;
-    object-fit: cover;
-    border: 1px solid var(--line);
-    display: block;
-  }
-  .table td:nth-child(4) { font-family: 'Playfair Display', serif; color: var(--gold); font-weight: 700; font-size: 15px; }
-  .cat-tag {
-    display: inline-block;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    color: var(--gold-soft);
-  }
-  .delete-btn {
-    color: var(--danger);
-    cursor: pointer;
-    width: 34px; height: 34px;
-    display: inline-grid; place-items: center;
-    border-radius: 8px;
-    transition: background .2s, color .2s;
-  }
-  .delete-btn:hover { background: rgba(201,119,107,0.12); color: #e89a8f; }
+                $conn->commit();
+                flash('admin', 'Product updated successfully.', 'ok');
+            } else {
+                $slug = slugify($name) . '-' . substr(bin2hex(random_bytes(3)), 0, 5);
+                if ($sku === '') $sku = 'SHJ-' . strtoupper(bin2hex(random_bytes(3)));
+                $stmt = $conn->prepare("INSERT INTO products
+                    (category_id, sku, name, slug, category, short_description, description, material, purity, weight_grams, dimensions, variants_json, price, compare_price, image, is_featured, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param(
+                    'issssssssdssddsii',
+                    $catIdOrNull, $sku, $name, $slug, $categoryName, $shortDesc, $desc,
+                    $material, $purity, $weight, $dimensions, $variantsJson,
+                    $price, $comparePrice, $imageFile, $isFeatured, $isActive
+                );
+                if (!$stmt->execute()) throw new RuntimeException($stmt->error);
+                $newId = (int)$conn->insert_id;
+                $stmt->close();
 
-  .empty-row td { text-align: center; color: var(--muted); padding: 30px; }
+                $inv = $conn->prepare('INSERT INTO inventory (product_id, stock_quantity, low_stock_threshold) VALUES (?, ?, ?)');
+                $inv->bind_param('iii', $newId, $stockQty, $lowThresh);
+                $inv->execute();
+                $inv->close();
 
-  @media (max-width: 900px) {
-    .sidebar { width: 200px; }
-    .search { min-width: 180px; }
-    .topbar { padding: 16px 20px; }
-    .content { padding: 20px; }
-  }
-  @media (max-width: 680px) {
-    body { flex-direction: column; }
-    .sidebar { width: 100%; height: auto; position: relative; flex-direction: row; flex-wrap: wrap; padding: 14px; }
-    .brand { padding: 0 10px 0 0; }
-    .nav { flex-direction: row; flex-wrap: wrap; }
-    .nav-label { display: none; }
-    .nav .logout { margin-top: 0; }
-    .search { display: none; }
-    .table th:nth-child(3), .table td:nth-child(3) { display: none; }
-  }
-</style>
-</head>
-<body>
+                $im = $conn->prepare('INSERT INTO product_images (product_id, image_path, alt_text, is_primary, sort_order) VALUES (?, ?, ?, 1, 0)');
+                $im->bind_param('iss', $newId, $imageFile, $name);
+                $im->execute();
+                $im->close();
 
-<aside class="sidebar">
-  <div class="brand">
-    <span class="logo"><i class="fa-solid fa-gem"></i></span>
-    <span>Shahji</span>
+                $adminId = (int)$admin['id'];
+                $reason = 'Initial stock on product create';
+                $rt = 'admin';
+                $lg = $conn->prepare('INSERT INTO inventory_logs (product_id, change_qty, reason, reference_type, created_by_admin_id) VALUES (?, ?, ?, ?, ?)');
+                $lg->bind_param('iissi', $newId, $stockQty, $reason, $rt, $adminId);
+                $lg->execute();
+                $lg->close();
+
+                $conn->commit();
+                flash('admin', 'Product created successfully.', 'ok');
+            }
+        } catch (Throwable $e) {
+            $conn->rollback();
+            flash('admin', 'Error saving product: ' . $e->getMessage(), 'error');
+        }
+        redirect('product.php');
+    }
+
+    if ($action === 'toggle_publish') {
+        $id = (int)($_POST['id'] ?? 0);
+        $conn->query("UPDATE products SET is_active = 1 - is_active WHERE id = {$id}");
+        flash('admin', 'Product visibility updated.', 'ok');
+        redirect('product.php');
+    }
+
+    if ($action === 'quick_stock') {
+        $id = (int)($_POST['id'] ?? 0);
+        $newStock = max(0, (int)($_POST['stock_quantity'] ?? 0));
+        $curRes = $conn->query("SELECT stock_quantity FROM inventory WHERE product_id = {$id} LIMIT 1");
+        $oldStock = $curRes && ($cr = $curRes->fetch_assoc()) ? (int)$cr['stock_quantity'] : 0;
+        $inv = $conn->prepare('INSERT INTO inventory (product_id, stock_quantity) VALUES (?, ?) ON DUPLICATE KEY UPDATE stock_quantity = VALUES(stock_quantity)');
+        $inv->bind_param('ii', $id, $newStock);
+        $inv->execute();
+        $inv->close();
+
+        $delta = $newStock - $oldStock;
+        if ($delta !== 0) {
+            $aid = (int)$admin['id'];
+            $reason = 'Quick stock update';
+            $rt = 'admin';
+            $lg = $conn->prepare('INSERT INTO inventory_logs (product_id, change_qty, reason, reference_type, created_by_admin_id) VALUES (?, ?, ?, ?, ?)');
+            $lg->bind_param('iissi', $id, $delta, $reason, $rt, $aid);
+            $lg->execute();
+            $lg->close();
+        }
+        flash('admin', 'Stock updated.', 'ok');
+        redirect('product.php');
+    }
+
+    if ($action === 'delete') {
+        $id = (int)($_POST['id'] ?? 0);
+        // Remove uploaded gallery images cleanly (order_items keeps snapshots with product_id SET NULL)
+        $imRes = $conn->query("SELECT image_path FROM product_images WHERE product_id = {$id}");
+        if ($imRes) {
+            while ($ir = $imRes->fetch_assoc()) {
+                safe_delete_upload($ir['image_path']);
+            }
+        }
+        $d = $conn->prepare('DELETE FROM products WHERE id = ?');
+        $d->bind_param('i', $id);
+        $d->execute();
+        $d->close();
+        flash('admin', 'Product deleted (historical order snapshots preserved).', 'ok');
+        redirect('product.php');
+    }
+}
+
+$edit = null;
+if (isset($_GET['edit'])) {
+    $eid = (int)$_GET['edit'];
+    $es = $conn->prepare("SELECT p.*, COALESCE(i.stock_quantity, 0) AS stock_quantity, COALESCE(i.low_stock_threshold, 3) AS low_stock_threshold FROM products p LEFT JOIN inventory i ON i.product_id = p.id WHERE p.id = ? LIMIT 1");
+    $es->bind_param('i', $eid);
+    $es->execute();
+    $edit = $es->get_result()->fetch_assoc();
+    $es->close();
+}
+
+$editVariants = '';
+if ($edit && !empty($edit['variants_json'])) {
+    $arr = json_decode((string)$edit['variants_json'], true);
+    if (is_array($arr)) $editVariants = implode(', ', $arr);
+}
+
+// Listing filters
+$filter = trim((string)($_GET['filter'] ?? 'all'));
+$search = trim((string)($_GET['q'] ?? ''));
+
+$where = ['1=1'];
+$types = '';
+$params = [];
+if ($filter === 'low_stock') {
+    $where[] = 'COALESCE(i.stock_quantity, 0) <= COALESCE(i.low_stock_threshold, 3)';
+} elseif ($filter === 'published') {
+    $where[] = 'p.is_active = 1';
+} elseif ($filter === 'hidden') {
+    $where[] = 'p.is_active = 0';
+} elseif ($filter !== 'all' && $filter !== '') {
+    $where[] = 'LOWER(p.category) = LOWER(?)';
+    $types .= 's';
+    $params[] = $filter;
+}
+if ($search !== '') {
+    $like = '%' . $search . '%';
+    $where[] = '(p.name LIKE ? OR p.sku LIKE ? OR p.category LIKE ?)';
+    $types .= 'sss';
+    array_push($params, $like, $like, $like);
+}
+
+$sql = "SELECT p.*, COALESCE(i.stock_quantity, 0) AS stock_quantity, COALESCE(i.low_stock_threshold, 3) AS low_stock_threshold,
+               (SELECT COUNT(*) FROM product_images pi WHERE pi.product_id = p.id) AS img_count
+        FROM products p
+        LEFT JOIN inventory i ON i.product_id = p.id
+        WHERE " . implode(' AND ', $where) . "
+        ORDER BY p.id DESC";
+$stmt = $conn->prepare($sql);
+if ($types !== '') $stmt->bind_param($types, ...$params);
+$stmt->execute();
+$products = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$stmt->close();
+
+admin_header('Products & Inventory', 'Create, edit, publish, manage images, and update stock levels.', 'products', $admin);
+?>
+
+<section class="panel">
+  <div class="panel-head">
+    <h3><?php echo $edit ? 'Edit Product: ' . e($edit['name']) : 'Add New Product'; ?></h3>
+    <?php if ($edit): ?><a href="product.php" class="btn btn-dark btn-sm">Cancel Edit</a><?php endif; ?>
   </div>
-  <div class="nav-label">Main Menu</div>
-  <nav class="nav">
-    <a href="Dash.php"><i class="fa-solid fa-chart-line"></i> Dashboard</a>
-    <a href="product.php" class="active"><i class="fa-solid fa-gem"></i> Products</a>
-    <a href="feedback.php"><i class="fa-solid fa-comment"></i> Feedback</a>
-    <a href="order.php"><i class="fa-solid fa-box"></i> Orders</a>
-    <a href="appointments.php"><i class="fa-solid fa-calendar"></i> Appointments</a>
-    <a href="login.php" class="logout"><i class="fa-solid fa-right-from-bracket"></i> Logout</a>
-  </nav>
-</aside>
+  <form method="POST" action="product.php" enctype="multipart/form-data">
+    <?php echo csrf_field(); ?>
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="id" value="<?php echo (int)($edit['id'] ?? 0); ?>">
+    <input type="hidden" name="existing_image" value="<?php echo e($edit['image'] ?? ''); ?>">
 
-<div class="main">
-  <header class="topbar">
-    <div class="page-title">
-      <h1>Products</h1>
-      <p>Add, filter and manage your jewellery collection</p>
-    </div>
-    <div class="topbar-right">
-      <div class="search">
-        <i class="fa-solid fa-magnifying-glass"></i>
-        <input type="text" placeholder="Search product..." id="searchInput">
-      </div>
-      <div class="icon-btn"><i class="fa-regular fa-bell"></i></div>
-      <div class="avatar">A</div>
-    </div>
-  </header>
-
-  <div class="content">
-
-    <!-- Add Product -->
-    <section class="panel">
-      <div class="panel-head">
-        <h3>Add New Product</h3>
-        <span>Fill all fields to publish</span>
-      </div>
-      <form id="productForm" enctype="multipart/form-data" method="POST">
-        <input type="text" name="name" id="pname" placeholder="Product Name" required>
-        <input type="number" name="price" id="price" placeholder="Price ₹" required>
-        <select name="category" id="category" required>
+    <div class="form-grid">
+      <div class="form-group"><label>Product Name *</label><input class="input" type="text" name="name" value="<?php echo e($edit['name'] ?? ''); ?>" required></div>
+      <div class="form-group"><label>SKU</label><input class="input" type="text" name="sku" value="<?php echo e($edit['sku'] ?? ''); ?>" placeholder="auto-generated"></div>
+      <div class="form-group">
+        <label>Category *</label>
+        <select class="input" name="category_id" required>
           <option value="">Select Category</option>
-          <option>Gold</option>
-          <option>Diamond</option>
-          <option>Silver</option>
+          <?php foreach ($categories as $c): ?>
+            <option value="<?php echo (int)$c['id']; ?>" <?php echo ((int)($edit['category_id'] ?? 0) === (int)$c['id']) ? 'selected' : ''; ?>><?php echo e($c['name']); ?></option>
+          <?php endforeach; ?>
         </select>
-        <input type="file" name="image" id="image" accept="image/*" required>
-        <button type="submit">Add Product</button>
-      </form>
-    </section>
-
-    <!-- Filters -->
-    <div class="filters">
-      <button class="active" onclick="filterProducts('All')">All</button>
-      <button onclick="filterProducts('Gold')">Gold</button>
-      <button onclick="filterProducts('Diamond')">Diamond</button>
-      <button onclick="filterProducts('Silver')">Silver</button>
+      </div>
+      <div class="form-group"><label>Price (₹) *</label><input class="input" type="number" step="0.01" min="1" name="price" value="<?php echo e($edit['price'] ?? ''); ?>" required></div>
+      <div class="form-group"><label>Compare / MRP Price (₹)</label><input class="input" type="number" step="0.01" min="0" name="compare_price" value="<?php echo e($edit['compare_price'] ?? ''); ?>"></div>
+      <div class="form-group"><label>Stock Quantity *</label><input class="input" type="number" min="0" name="stock_quantity" value="<?php echo (int)($edit['stock_quantity'] ?? 10); ?>" required></div>
+      <div class="form-group"><label>Low Stock Alert At</label><input class="input" type="number" min="0" name="low_stock_threshold" value="<?php echo (int)($edit['low_stock_threshold'] ?? 3); ?>"></div>
+      <div class="form-group"><label>Material</label><input class="input" type="text" name="material" value="<?php echo e($edit['material'] ?? ''); ?>" placeholder="e.g. 22K Yellow Gold"></div>
+      <div class="form-group"><label>Purity</label><input class="input" type="text" name="purity" value="<?php echo e($edit['purity'] ?? ''); ?>" placeholder="e.g. 916 Hallmarked"></div>
+      <div class="form-group"><label>Weight (grams)</label><input class="input" type="number" step="0.01" min="0" name="weight_grams" value="<?php echo e($edit['weight_grams'] ?? ''); ?>"></div>
+      <div class="form-group"><label>Dimensions / Size Info</label><input class="input" type="text" name="dimensions" value="<?php echo e($edit['dimensions'] ?? ''); ?>" placeholder="e.g. Ring Size 12–18"></div>
+      <div class="form-group"><label>Primary Image <?php echo $edit ? '(optional replace)' : '*'; ?></label><input class="input" type="file" name="image" accept="image/*" <?php echo $edit ? '' : 'required'; ?>></div>
+      <div class="form-group full"><label>Variants (comma-separated, e.g. Size 12, Size 14, Size 16)</label><input class="input" type="text" name="variants" value="<?php echo e($editVariants); ?>"></div>
+      <div class="form-group full"><label>Short Description</label><input class="input" type="text" name="short_description" value="<?php echo e($edit['short_description'] ?? ''); ?>"></div>
+      <div class="form-group full"><label>Full Description</label><textarea class="input" name="description"><?php echo e($edit['description'] ?? ''); ?></textarea></div>
     </div>
 
-    <!-- Table -->
-    <div class="table-wrap">
-      <table class="table" id="productTable">
-        <thead>
-          <tr>
-            <th>Image</th>
-            <th>Name</th>
-            <th>Category</th>
-            <th>Price</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; margin-top:14px;">
+      <div style="display:flex; gap:18px; flex-wrap:wrap;">
+        <label style="display:flex; align-items:center; gap:7px; cursor:pointer;">
+          <input type="checkbox" name="is_active" value="1" <?php echo ($edit === null || (int)$edit['is_active'] === 1) ? 'checked' : ''; ?>> Published
+        </label>
+        <label style="display:flex; align-items:center; gap:7px; cursor:pointer;">
+          <input type="checkbox" name="is_featured" value="1" <?php echo !empty($edit['is_featured']) ? 'checked' : ''; ?>> Featured on Home
+        </label>
+      </div>
+      <button type="submit" class="btn btn-gold"><i class="fa-solid fa-save"></i> <?php echo $edit ? 'Update Product' : 'Add Product'; ?></button>
     </div>
-  </div>
+  </form>
+</section>
+
+<!-- Filters & Search -->
+<div class="toolbar">
+  <a href="product.php?filter=all" class="filter-pill <?php echo $filter === 'all' ? 'active' : ''; ?>">All</a>
+  <a href="product.php?filter=published" class="filter-pill <?php echo $filter === 'published' ? 'active' : ''; ?>">Published</a>
+  <a href="product.php?filter=hidden" class="filter-pill <?php echo $filter === 'hidden' ? 'active' : ''; ?>">Hidden</a>
+  <a href="product.php?filter=low_stock" class="filter-pill <?php echo $filter === 'low_stock' ? 'active' : ''; ?>">Low Stock</a>
+  <?php foreach ($categories as $c): ?>
+    <a href="product.php?filter=<?php echo urlencode($c['name']); ?>" class="filter-pill <?php echo strcasecmp($filter, $c['name']) === 0 ? 'active' : ''; ?>"><?php echo e($c['name']); ?></a>
+  <?php endforeach; ?>
+  <form method="GET" action="product.php" style="margin-left:auto; display:flex; gap:8px;">
+    <input type="hidden" name="filter" value="<?php echo e($filter); ?>">
+    <input class="input" type="text" name="q" value="<?php echo e($search); ?>" placeholder="Search name or SKU..." style="width:210px; padding:7px 12px;">
+    <button type="submit" class="btn btn-dark btn-sm">Search</button>
+  </form>
 </div>
 
-<script>
-const form = document.getElementById('productForm');
-const tableBody = document.querySelector('#productTable tbody');
-let products = [];
-let currentFilter = 'All';
+<div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>Image</th><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+      <?php if (empty($products)): ?>
+        <tr class="empty-row"><td colspan="7">No products match your filter.</td></tr>
+      <?php else: foreach ($products as $p):
+        $pid = (int)$p['id'];
+        $stk = (int)$p['stock_quantity'];
+        $low = $stk <= (int)$p['low_stock_threshold'];
+      ?>
+        <tr>
+          <td><img class="thumb" src="<?php echo e(resolve_image_url($p['image'])); ?>" alt="<?php echo e($p['name']); ?>"></td>
+          <td>
+            <strong><?php echo e($p['name']); ?></strong>
+            <?php if ((int)$p['is_featured'] === 1): ?> <span class="pill pill-gold">Featured</span><?php endif; ?>
+            <div style="font-size:11.5px; color:var(--muted);">SKU: <?php echo e($p['sku']); ?> &middot; <?php echo (int)$p['img_count']; ?> img(s)</div>
+          </td>
+          <td><span class="pill pill-muted"><?php echo e($p['category'] ?: 'Uncategorized'); ?></span></td>
+          <td class="price-gold"><?php echo e(format_inr($p['price'])); ?></td>
+          <td>
+            <form method="POST" action="product.php" style="display:flex; gap:5px; align-items:center; margin:0;">
+              <?php echo csrf_field(); ?>
+              <input type="hidden" name="action" value="quick_stock">
+              <input type="hidden" name="id" value="<?php echo $pid; ?>">
+              <input class="input" type="number" name="stock_quantity" min="0" value="<?php echo $stk; ?>" style="width:72px; padding:5px 8px; border-color:<?php echo $low ? 'rgba(232,184,90,0.6)' : 'var(--line)'; ?>;">
+              <button type="submit" class="btn btn-dark btn-sm" title="Update Stock"><i class="fa-solid fa-check"></i></button>
+            </form>
+          </td>
+          <td><span class="pill <?php echo (int)$p['is_active'] === 1 ? 'pill-ok' : 'pill-muted'; ?>"><?php echo (int)$p['is_active'] === 1 ? 'Published' : 'Hidden'; ?></span></td>
+          <td class="actions-cell">
+            <a href="product.php?edit=<?php echo $pid; ?>" class="btn btn-dark btn-sm" title="Edit"><i class="fa-solid fa-pen"></i></a>
+            <a href="product_images.php?product_id=<?php echo $pid; ?>" class="btn btn-dark btn-sm" title="Manage Images"><i class="fa-solid fa-images"></i></a>
+            <form method="POST" action="product.php" style="margin:0;">
+              <?php echo csrf_field(); ?>
+              <input type="hidden" name="action" value="toggle_publish">
+              <input type="hidden" name="id" value="<?php echo $pid; ?>">
+              <button type="submit" class="btn btn-dark btn-sm" title="<?php echo (int)$p['is_active'] === 1 ? 'Unpublish' : 'Publish'; ?>">
+                <i class="fa-solid <?php echo (int)$p['is_active'] === 1 ? 'fa-eye-slash' : 'fa-eye'; ?>"></i>
+              </button>
+            </form>
+            <form method="POST" action="product.php" style="margin:0;" onsubmit="return confirm('Delete this product? Historical order records will remain intact.');">
+              <?php echo csrf_field(); ?>
+              <input type="hidden" name="action" value="delete">
+              <input type="hidden" name="id" value="<?php echo $pid; ?>">
+              <button type="submit" class="btn btn-danger btn-sm" title="Delete"><i class="fa-solid fa-trash"></i></button>
+            </form>
+          </td>
+        </tr>
+      <?php endforeach; endif; ?>
+    </tbody>
+  </table>
+</div>
 
-// Add product to DB
-form.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const formData = new FormData(form);
-
-  fetch('add_product.php', {
-    method: 'POST',
-    body: formData
-  })
-  .then(res => res.text())
-  .then(data => {
-    if (data.trim() === 'success') {
-      alert('✅ Product added successfully!');
-      form.reset();
-      loadProducts();
-    } else {
-      alert('❌ Error: ' + data);
-    }
-  });
-});
-
-// Load products from DB
-function loadProducts() {
-  fetch('get_products.php')
-    .then(res => res.json())
-    .then(data => {
-      products = data;
-      displayProducts();
-    });
-}
-
-// Display products in table
-function displayProducts() {
-  tableBody.innerHTML = '';
-  const filtered = products.filter(p => currentFilter === 'All' || p.category === currentFilter);
-
-  if (filtered.length === 0) {
-    tableBody.insertAdjacentHTML('beforeend', `<tr class="empty-row"><td colspan="5">No products found</td></tr>`);
-    return;
-  }
-
-  filtered.forEach((p) => {
-    // p.image is stored as filename in DB (e.g. "163423423_image.jpg")
-    // admin page is in Admin/, so use project-level uploads as ../uploads/
-    const imgSrc = `../uploads/${p.image}`;
-    const row = `
-      <tr>
-        <td><img src="${imgSrc}" alt="${p.name}"></td>
-        <td>${p.name}</td>
-        <td><span class="cat-tag">${p.category}</span></td>
-        <td>₹${p.price}</td>
-        <td><i class="fa-solid fa-trash delete-btn" onclick="deleteProduct(${p.id})"></i></td>
-      </tr>`;
-    tableBody.insertAdjacentHTML('beforeend', row);
-  });
-}
-
-// Delete product
-function deleteProduct(id) {
-  if (!confirm('Delete this product?')) return;
-  fetch('delete_product.php?id=' + id)
-    .then(res => res.text())
-    .then(data => {
-      if (data.trim() === 'success') {
-        alert('🗑️ Product deleted!');
-        loadProducts();
-      } else {
-        alert('❌ Error deleting product: ' + data);
-      }
-    });
-}
-
-// Filter
-function filterProducts(cat) {
-  currentFilter = cat;
-  document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
-  [...document.querySelectorAll('.filters button')].find(b => b.textContent === cat).classList.add('active');
-  displayProducts();
-}
-
-// Search
-document.getElementById('searchInput').addEventListener('keyup', e => {
-  const q = e.target.value.toLowerCase();
-  document.querySelectorAll('#productTable tbody tr').forEach(row => {
-    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
-  });
-});
-
-window.onload = loadProducts;
-</script>
-</body>
-</html>
+<?php admin_footer(); ?>

@@ -1,21 +1,16 @@
 <?php
-include "db_connect.php";
+require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/auth.php';
 
-header('Content-Type: application/json; charset=utf-8');
+require_admin(true);
 
-$sql = "SELECT * FROM products ORDER BY id DESC";
-$result = $conn->query($sql);
-
-if ($result === false) {
-    http_response_code(500);
-    echo json_encode(["error" => "Query failed", "details" => $conn->error]);
-    exit;
-}
-
-$products = [];
-while ($row = $result->fetch_assoc()) {
-    $products[] = $row;
-}
-
-echo json_encode($products);
-?>
+$conn = get_db();
+$res = $conn->query("
+    SELECT p.*, COALESCE(i.stock_quantity, 0) AS stock_quantity
+    FROM products p
+    LEFT JOIN inventory i ON i.product_id = p.id
+    ORDER BY p.id DESC
+");
+$products = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+json_response($products);
